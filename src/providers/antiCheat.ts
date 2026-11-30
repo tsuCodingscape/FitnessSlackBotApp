@@ -29,23 +29,40 @@ const DAILY_LIMITS = [
  * (in `timeZone`), activity type and provider, not to each record: otherwise
  * splitting 240k steps into four 59,999-step entries would pass. Totals stay
  * per provider because two providers usually describe the same walk (dedup
- * sorts that out), so adding them together would flag honest days. Every
- * record that makes up an implausible day is flagged.
+ * sorts that out), so adding them together would flag honest days.
+ *
+ * `alreadyStored` are rows from earlier syncs for the same days: they count
+ * toward the totals (so splitting a day across syncs doesn't pass either)
+ * but are never flagged here. Records are taken in time order and only the
+ * ones that take the day past the limit are flagged, so an implausible
+ * evening entry doesn't take the honest morning down with it.
  */
-export function findSuspiciousActivities(activities: NormalizedActivity[], timeZone = "UTC"): AntiCheatFinding[] {
+export function findSuspiciousActivities(
+  activities: NormalizedActivity[],
+  timeZone = "UTC",
+  alreadyStored: NormalizedActivity[] = []
+): AntiCheatFinding[] {
   const findings: AntiCheatFinding[] = [];
+  const incoming = new Set(activities);
   for (const limit of DAILY_LIMITS) {
     const days = new Map<string, NormalizedActivity[]>();
-    for (const activity of activities) {
+    for (const activity of [...alreadyStored, ...activities]) {
       if (activity.activityType !== limit.activityType) continue;
       const key = `${activity.userId}:${activity.provider}:${dayKeyInTimezone(activity.startTime, timeZone)}`;
       days.set(key, [...(days.get(key) ?? []), activity]);
     }
     for (const day of days.values()) {
-      const total = day.reduce((sum, a) => sum + (a[limit.metric] ?? 0), 0);
-      if (total <= limit.max) continue;
-      for (const activity of day) {
-        findings.push({ activity, reason: `Implausible ${limit.label}: ${total}${limit.unit} in one day` });
+      // Stored rows first (they were accepted already), then incoming records by start time.
+      const ordered = [
+        ...day.filter((a) => !incoming.has(a)),
+        ...day.filter((a) => incoming.has(a)).sort((a, b) => a.startTime.getTime() - b.startTime.getTime()),
+      ];
+      let total = 0;
+      for (const activity of ordered) {
+        total += activity[limit.metric] ?? 0;
+        if (total > limit.max && incoming.has(activity)) {
+          findings.push({ activity, reason: `Implausible ${limit.label}: ${total}${limit.unit} in one day` });
+        }
       }
     }
   }
@@ -68,10 +85,11 @@ export function findSuspiciousActivities(activities: NormalizedActivity[], timeZ
 export function applyAntiCheatPolicy(
   activities: NormalizedActivity[],
   mode: AntiCheatMode,
-  timeZone = "UTC"
+  timeZone = "UTC",
+  alreadyStored: NormalizedActivity[] = []
 ): { accepted: NormalizedActivity[]; flagged: NormalizedActivity[]; rejected: NormalizedActivity[] } {
   // Match findings by record, not sourceId: different providers can reuse the same id.
-  const suspicious = new Set(findSuspiciousActivities(activities, timeZone).map((f) => f.activity));
+  const suspicious = new Set(findSuspiciousActivities(activities, timeZone, alreadyStored).map((f) => f.activity));
 
   const accepted: NormalizedActivity[] = [];
   const flagged: NormalizedActivity[] = [];

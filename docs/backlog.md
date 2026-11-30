@@ -56,7 +56,6 @@ In the first full demo run (2026-11-02) Phoenix logged 39,383 movement points an
 - Derive chapter distance goals from team size x days x daily goal x difficulty instead of hard-coded numbers.
 - Add difficulty presets (casual / standard / competitive / extreme) that scale daily goals, chapter goals and multipliers.
 - Fix the seed data so a 4-week demo produces a close race with at least one team still mid-board on day 20.
-- Make mock provider output independent of the sync window: rest days are currently drawn from a sequence that starts at `since`, so the same day can get different numbers on a re-sync.
 - Reconcile the default conversion rates: a walk now counts once per day (the larger of its step and distance conversions), but 10 m per point vs 100 steps per point makes distance worth about 7.8x steps, so distance always wins. Pick rates that agree (or score walking by steps only).
 - Add a unit test that fails if default goals can be cleared in under 50% of the challenge duration at average simulated activity.
 
@@ -82,6 +81,8 @@ PRD 9, 39, 41; prisma/seed.ts; src/game-engine/scoring.ts; src/providers/mock/mo
 - Load activity once per request: the Home tab currently scans all challenge activity three times per open.
 - Use one population for individual standings: the API ranks only users with activity, while Slack also ranks users who only have VP.
 - Show individual standings in `/fitness leaderboard` when `competitionMode` is `individual` (it always shows teams today).
+- Credit a record that spans midnight to the days it covers (it currently counts entirely on its start day), and clamp records that start before the challenge.
+- Guarantee one team per user per challenge in the database (e.g. a `challengeId` on TeamMembership with a unique key); today only the API's transaction prevents a second membership, and each surface would pick a different team if one existed.
 
 #### Acceptance criteria
 - [ ] A team that walks 7k steps/day consistently can outrank a team with 2x the raw steps under default weights (covered by a test).
@@ -333,6 +334,7 @@ Detection today is three daily limits (steps, minutes, distance, totalled per us
 - Add signals: retroactive bulk uploads, repeated identical days, impossible step velocity, device anomalies.
 - Per-challenge strict/moderate/relaxed behavior and the manual-entry toggle enforced in ingest.
 - Dedup by comparable granularity (daily total vs daily total) or keep the non-overlapping remainder, and make provider priority per activity type.
+- Approving a flagged record must re-run dedup against overlapping accepted rows (a flagged record and the accepted one it overlaps are both stored today), and the admin decision needs its own field: ingest rewrites `flagged` on every re-sync, which would undo an approval.
 
 #### Acceptance criteria
 - [ ] Flagged items appear in a queue and approved ones start counting toward scores.
@@ -586,6 +588,7 @@ The scaffold runs on SQLite. Production needs Postgres (provider switch, native 
 
 #### Scope
 - Switch the datasource to postgresql, generate migrations, add indexes for leaderboard queries. Check the quoted Json defaults (`dbgenerated("'{}'")`) against jsonb when switching.
+- Keep the race-safety the API and ingest get from SQLite running one write transaction at a time: one active challenge per organization, participantLimit, moving participants and per-user syncs read and write inside a transaction, which on Postgres needs row locks (`SELECT ... FOR UPDATE`), a serializable transaction, or a database constraint.
 - Dockerfile(s) for api, slack-app and worker; environment configuration and secrets management.
 - Structured logging, error tracking, health checks, backups.
 

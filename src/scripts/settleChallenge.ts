@@ -26,7 +26,7 @@ import type { ScoringConfig } from "../shared/types.js";
  * it's idempotent-unsafe to call twice without clearing VpTransaction
  * first (tracked in GitHub issue #4, see docs/backlog.md).
  */
-export async function settleChallenge(prisma: PrismaClient, challengeId: string) {
+export async function settleChallenge(prisma: PrismaClient, challengeId: string, now: Date = new Date()) {
   const challenge = await prisma.challenge.findUniqueOrThrow({
     where: { id: challengeId },
     include: { chapters: { orderBy: { order: "asc" } }, teams: { include: { memberships: true } } },
@@ -58,11 +58,15 @@ export async function settleChallenge(prisma: PrismaClient, challengeId: string)
 
   // --- 1. Team movement timeline, chapter-arrival order, comebacks -------
   // Each user's day is credited when the day closes, so arrival order and
-  // comebacks compare whole days, not who happened to sync first. Team
+  // comebacks compare whole days, not who happened to sync first. Teams that
+  // reach a goal on the same day are ordered by that day's closing total. Team
   // results are worked out before the per-user pass since team achievements
   // (Champion, Comeback Kid) depend on them.
   const movementEventsByTeam = new Map<string, MovementPointsEvent[]>();
   for (const day of dailyMovementPoints(activities, scoringConfig, challenge.timezone)) {
+    // A day that hasn't closed yet (today, mid-challenge) is still changing,
+    // so it can't decide who arrived first or came back from last place.
+    if (day.closesAt > now) continue;
     const teamId = teamIdByUserId.get(day.userId);
     if (!teamId) continue;
     const events = movementEventsByTeam.get(teamId) ?? [];

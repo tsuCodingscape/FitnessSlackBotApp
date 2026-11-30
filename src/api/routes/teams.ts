@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db.js";
 import { challengeIdQuery, createTeamSchema } from "../schemas.js";
+import { HttpError } from "../httpError.js";
 
 export const teamsRouter = Router();
 
@@ -44,40 +45,35 @@ teamsRouter.post("/move-participant", async (req, res) => {
   }
   const { userId, toTeamId } = parsed.data;
 
-  const toTeam = await prisma.team.findUnique({ where: { id: toTeamId }, include: { challenge: true } });
-  if (!toTeam) {
-    res.status(404).json({ error: "Target team not found" });
-    return;
-  }
-  const current = await prisma.teamMembership.findFirst({
-    where: { userId, team: { challengeId: toTeam.challengeId } },
-    include: { team: true },
-  });
-  // Already there: re-creating the membership would drop isCaptain and reset joinedAt.
-  if (current?.teamId === toTeamId) {
-    res.json(current);
-    return;
-  }
-  if (toTeam.isLocked) {
-    res.status(409).json({ error: "Target team is locked" });
-    return;
-  }
-  if (current?.team.isLocked) {
-    res.status(409).json({ error: "The participant's current team is locked" });
-    return;
-  }
-  // participantLimit caps the whole challenge; a move within it doesn't add anyone.
-  const limit = toTeam.challenge.participantLimit;
-  if (limit !== null && !current) {
-    const participants = await prisma.teamMembership.count({ where: { team: { challengeId: toTeam.challengeId } } });
-    if (participants >= limit) {
-      res.status(409).json({ error: `The challenge is full (${limit} participants)` });
-      return;
-    }
-  }
-
-  // Leave the old team and join the new one together, so a failure can't strand the participant.
+  // Every check runs inside the transaction that makes the move, so two
+  // concurrent moves can't both pass the participant limit or leave one user
+  // on two teams (SQLite runs one write transaction at a time).
   const membership = await prisma.$transaction(async (tx) => {
+    const toTeam = await tx.team.findUnique({ where: { id: toTeamId }, include: { challenge: true } });
+    if (!toTeam) throw new HttpError(404, "Target team not found");
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { organizationId: true } });
+    if (!user) throw new HttpError(404, "User not found");
+    if (user.organizationId !== toTeam.challenge.organizationId) {
+      throw new HttpError(400, "User belongs to a different organization than the challenge");
+    }
+
+    const current = await tx.teamMembership.findFirst({
+      where: { userId, team: { challengeId: toTeam.challengeId } },
+      include: { team: true },
+    });
+    // Already there: re-creating the membership would drop isCaptain and reset joinedAt.
+    if (current?.teamId === toTeamId) return current;
+    if (toTeam.isLocked) throw new HttpError(409, "Target team is locked");
+    if (current?.team.isLocked) throw new HttpError(409, "The participant's current team is locked");
+
+    // participantLimit caps the whole challenge; a move within it doesn't add anyone.
+    const limit = toTeam.challenge.participantLimit;
+    if (limit !== null && !current) {
+      const participants = await tx.teamMembership.count({ where: { team: { challengeId: toTeam.challengeId } } });
+      if (participants >= limit) throw new HttpError(409, `The challenge is full (${limit} participants)`);
+    }
+
+    // Leave the old team and join the new one together, so a failure can't strand the participant.
     if (current) await tx.teamMembership.delete({ where: { id: current.id } });
     const created = await tx.teamMembership.create({ data: { userId, teamId: toTeamId } });
     await tx.auditLog.create({

@@ -126,6 +126,44 @@ describe("admin API", () => {
     expect((await api("POST", "/api/teams/move-participant", { userId: captain.id, toTeamId: teamB.id })).status).toBe(409);
   });
 
+  it("keeps chapters inside the challenge when the end date moves", async () => {
+    const { id } = await org();
+    const created = await api("POST", "/api/challenges", challengeBody(id));
+    expect((await api("PATCH", `/api/challenges/${created.body.id}`, { endDate: "2026-12-20" })).status).toBe(400);
+    expect((await api("PATCH", `/api/challenges/${created.body.id}`, { endDate: "2027-01-05" })).status).toBe(200);
+  });
+
+  it("changes only the scoring fields a PATCH names, and rejects unknown fields", async () => {
+    const { id } = await org();
+    const created = await api("POST", "/api/challenges", challengeBody(id));
+    const patched = await api("PATCH", `/api/challenges/${created.body.id}`, { scoringConfig: { vp: { dailyTeamGoal: 4 } } });
+    expect(patched.status).toBe(200);
+    expect(patched.body.scoringConfig.vp.dailyTeamGoal).toBe(4);
+    expect(patched.body.scoringConfig.vp.firstToDestination).toBe(3);
+    expect((await api("PATCH", `/api/challenges/${created.body.id}`, { name: "Renamed" })).status).toBe(400);
+  });
+
+  it("lets an admin cancel a draft, and reopen a challenge only when nothing else is active", async () => {
+    const { id } = await org();
+    const draft = await api("POST", "/api/challenges", challengeBody(id));
+    expect((await api("PATCH", `/api/challenges/${draft.body.id}`, { status: "completed" })).status).toBe(200);
+    const running = await api("POST", "/api/challenges", challengeBody(id, { name: "Running" }));
+    await api("PATCH", `/api/challenges/${running.body.id}`, { status: "active" });
+    expect((await api("PATCH", `/api/challenges/${draft.body.id}`, { status: "active" })).status).toBe(409);
+    await api("PATCH", `/api/challenges/${running.body.id}`, { status: "completed" });
+    expect((await api("PATCH", `/api/challenges/${draft.body.id}`, { status: "active" })).status).toBe(200);
+  });
+
+  it("returns 404 for an unknown user and 400 for a user from another organization", async () => {
+    const { id: organizationId } = await org();
+    const { id: otherOrg } = await org();
+    const created = await api("POST", "/api/challenges", challengeBody(organizationId));
+    const team = (await api("POST", "/api/teams", { challengeId: created.body.id, name: "A" })).body;
+    const outsider = await prisma.user.create({ data: { organizationId: otherOrg, slackUserId: "outsider", displayName: "O" } });
+    expect((await api("POST", "/api/teams/move-participant", { userId: "nope", toTeamId: team.id })).status).toBe(404);
+    expect((await api("POST", "/api/teams/move-participant", { userId: outsider.id, toTeamId: team.id })).status).toBe(400);
+  });
+
   it("returns 200 when re-inviting an existing participant", async () => {
     const { id: organizationId } = await org();
     const body = { organizationId, slackUserId: "U-repeat", displayName: "Sam" };

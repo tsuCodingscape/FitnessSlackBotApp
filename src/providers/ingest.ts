@@ -4,6 +4,7 @@ import { deduplicateActivities } from "./dedup.js";
 import { isValidNormalizedActivity } from "./normalize.js";
 import { applyAntiCheatPolicy, type AntiCheatMode } from "./antiCheat.js";
 import type { NormalizedActivity, ProviderKey } from "../shared/types.js";
+import { startOfDayInTimezone } from "../game-engine/days.js";
 
 /**
  * The end-to-end ingestion pipeline (PRD Section 31-37):
@@ -51,34 +52,39 @@ export async function ingestActivityForUser(
     );
   }
 
-  const existing = await prisma.activity.findMany({
-    where: {
-      userId: params.userId,
-      challengeId: params.challengeId,
-      startTime: { lt: params.until },
-      endTime: { gt: params.since },
-    },
-  });
-  const plan = planIngest({
-    ...params,
-    fetched,
-    existing: existing.map((row) => ({
-      id: row.id,
-      userId: row.userId,
-      provider: row.provider as ProviderKey,
-      activityType: row.activityType as NormalizedActivity["activityType"],
-      startTime: row.startTime,
-      endTime: row.endTime,
-      steps: row.steps ?? undefined,
-      distanceMeters: row.distanceMeters ?? undefined,
-      durationMinutes: row.durationMinutes ?? undefined,
-      calories: row.calories ?? undefined,
-      sourceId: row.sourceId,
-      flagged: row.flagged,
-    })),
-  });
+  // Reading what's stored, planning and writing happen in one transaction, so
+  // two syncs for the same user can't each plan against a snapshot that
+  // misses the other's rows (SQLite runs one write transaction at a time).
+  const plan = await prisma.$transaction(async (tx) => {
+    // Whole local days, from the start of `since`'s day: anti-cheat judges
+    // daily totals, so it needs earlier rows from the same day too.
+    const existing = await tx.activity.findMany({
+      where: {
+        userId: params.userId,
+        challengeId: params.challengeId,
+        startTime: { lt: params.until },
+        endTime: { gte: startOfDayInTimezone(params.since, params.timeZone) },
+      },
+    });
+    const plan = planIngest({
+      ...params,
+      fetched,
+      existing: existing.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        provider: row.provider as ProviderKey,
+        activityType: row.activityType as NormalizedActivity["activityType"],
+        startTime: row.startTime,
+        endTime: row.endTime,
+        steps: row.steps ?? undefined,
+        distanceMeters: row.distanceMeters ?? undefined,
+        durationMinutes: row.durationMinutes ?? undefined,
+        calories: row.calories ?? undefined,
+        sourceId: row.sourceId,
+        flagged: row.flagged,
+      })),
+    });
 
-  await prisma.$transaction(async (tx) => {
     if (plan.removeIds.length) await tx.activity.deleteMany({ where: { id: { in: plan.removeIds } } });
     for (const { activity, flagged } of plan.store) {
       // Every field is written on update too, with absent metrics cleared,
@@ -110,6 +116,7 @@ export async function ingestActivityForUser(
       where: { userId: params.userId },
       data: { lastSyncAt: new Date() },
     });
+    return plan;
   });
 
   return plan.counts;
@@ -156,31 +163,41 @@ export function planIngest(params: {
   const key = (a: NormalizedActivity) => `${a.provider}:${a.sourceId}`;
 
   // Records are always stored against the user being synced, and only for
-  // the requested window.
-  const valid = params.fetched
-    .map((a) => ({ ...a, userId: params.userId }))
-    .filter(
-      (a) =>
-        isValidNormalizedActivity(a) &&
-        a.startTime.getTime() < params.until.getTime() &&
-        a.endTime.getTime() >= params.since.getTime()
-    );
+  // the requested window. A record the provider sent twice (a retry, or
+  // overlapping pages) is kept once, before anything counts it.
+  const valid: NormalizedActivity[] = [];
+  const seenKeys = new Set<string>();
+  let invalid = 0;
+  for (const fetched of params.fetched) {
+    const a = { ...fetched, userId: params.userId };
+    const inWindow = a.startTime.getTime() < params.until.getTime() && a.endTime.getTime() >= params.since.getTime();
+    if (!isValidNormalizedActivity(a) || !inWindow) {
+      invalid += 1;
+      continue;
+    }
+    if (seenKeys.has(key(a))) continue;
+    seenKeys.add(key(a));
+    valid.push(a);
+  }
+
+  // Stored rows this sync didn't re-fetch still count: toward anti-cheat's
+  // daily totals, and in dedup.
+  const storedOnly = params.existing.filter((row) => !row.flagged && !seenKeys.has(key(row)));
 
   // Screen before dedup, so an implausible record from a high-priority
   // provider can't knock out a plausible one from another provider.
-  const { accepted, flagged, rejected } = applyAntiCheatPolicy(valid, params.antiCheatMode, params.timeZone);
-
-  // Stored rows this sync didn't re-fetch still take part in dedup.
-  const fetchedKeys = new Set(valid.map(key));
-  const storedOnly = params.existing.filter((row) => !row.flagged && !fetchedKeys.has(key(row)));
+  const { accepted, flagged, rejected } = applyAntiCheatPolicy(valid, params.antiCheatMode, params.timeZone, storedOnly);
   const winners = new Set<NormalizedActivity>(deduplicateActivities([...accepted, ...storedOnly]));
 
   const acceptedWinners = accepted.filter((a) => winners.has(a));
-  const losingKeys = new Set([
-    ...accepted.filter((a) => !winners.has(a)).map(key),
-    ...storedOnly.filter((row) => !winners.has(row)).map(key),
-    ...rejected.map(key),
-  ]);
+  const keptKeys = new Set([...acceptedWinners, ...flagged].map(key));
+  const losingKeys = new Set(
+    [
+      ...accepted.filter((a) => !winners.has(a)).map(key),
+      ...storedOnly.filter((row) => !winners.has(row)).map(key),
+      ...rejected.map(key),
+    ].filter((k) => !keptKeys.has(k)) // a row being written now is never also deleted
+  );
   const removeIds = params.existing.filter((row) => losingKeys.has(key(row))).map((row) => row.id);
 
   const store = [
@@ -199,7 +216,7 @@ export function planIngest(params: {
       rejected: rejected.length,
       deduped: accepted.length - acceptedWinners.length,
       removed: removeIds.length,
-      invalid: params.fetched.length - valid.length,
+      invalid,
     },
   };
 }

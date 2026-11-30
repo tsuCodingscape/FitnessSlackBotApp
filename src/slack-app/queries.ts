@@ -49,7 +49,7 @@ export async function getIndividualLeaderboard(challengeId: string) {
   const [activities, vpByUser] = await Promise.all([
     prisma.activity.findMany({
       where: { challengeId, flagged: false },
-      select: { userId: true, startTime: true, activityType: true, steps: true, durationMinutes: true, distanceMeters: true },
+      select: { userId: true, provider: true, startTime: true, activityType: true, steps: true, durationMinutes: true, distanceMeters: true },
     }),
     prisma.vpTransaction.groupBy({
       by: ["userId"],

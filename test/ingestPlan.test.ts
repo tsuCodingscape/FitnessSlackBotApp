@@ -73,6 +73,24 @@ describe("planIngest", () => {
     expect(plan.removeIds).toEqual(["row-g1"]);
   });
 
+  it("keeps one copy of a record the provider sent twice, without touching the stored row", () => {
+    const g1 = steps("garmin", "g1", 35000);
+    const plan = planIngest({ ...base, fetched: [g1, { ...g1 }], existing: [stored(g1, "row-g1")] });
+    expect(plan.store.map((s) => [s.activity.sourceId, s.flagged])).toEqual([["g1", false]]);
+    expect(plan.removeIds).toEqual([]);
+    expect(plan.counts).toMatchObject({ stored: 1, rejected: 0, deduped: 0, removed: 0 });
+  });
+
+  it("replaces a stored record the same provider re-sends under a new sourceId", () => {
+    const plan = planIngest({
+      ...base,
+      fetched: [steps("apple_health", "a-new", 9000)],
+      existing: [stored(steps("apple_health", "a-old", 9000), "row-old")],
+    });
+    expect(plan.store.map((s) => s.activity.sourceId)).toEqual(["a-new"]);
+    expect(plan.removeIds).toEqual(["row-old"]);
+  });
+
   it("pins records to the synced user and drops invalid or out-of-window ones", () => {
     const plan = planIngest({
       ...base,
@@ -120,8 +138,17 @@ describe("applyAntiCheatPolicy", () => {
       steps("manual", `m${h}`, 59999, { startTime: hour(h), endTime: new Date(hour(h).getTime() + 30 * 60_000) })
     );
     const { accepted, rejected } = applyAntiCheatPolicy(split, "strict", "America/Los_Angeles");
+    // Only the records that take the day past 60k are rejected, not the first honest one.
+    expect(accepted.map((a) => a.sourceId)).toEqual(["m0"]);
+    expect(rejected.map((a) => a.sourceId)).toEqual(["m1", "m2", "m3"]);
+  });
+
+  it("counts rows stored by earlier syncs toward the day's total, without rejecting them", () => {
+    const morning = stored(steps("garmin", "g-am", 50000, { startTime: new Date("2026-11-01T15:00:00Z"), endTime: new Date("2026-11-01T20:00:00Z") }), "row-am");
+    const evening = steps("garmin", "g-pm", 50000, { startTime: new Date("2026-11-02T04:00:00Z"), endTime: new Date("2026-11-02T05:00:00Z") });
+    const { accepted, rejected } = applyAntiCheatPolicy([evening], "strict", "America/Los_Angeles", [morning]);
     expect(accepted).toEqual([]);
-    expect(rejected).toHaveLength(4);
+    expect(rejected).toEqual([evening]);
   });
 
   it("only flags the suspicious record when another provider reuses its sourceId", () => {
@@ -136,7 +163,7 @@ describe("applyAntiCheatPolicy", () => {
 describe("deduplicateActivities", () => {
   it("keeps separate records from the same provider even when they overlap", () => {
     const morning = steps("manual", "m1", 3000, { activityType: "exercise_minutes", steps: undefined, durationMinutes: 30 });
-    const later = { ...morning, sourceId: "m2", durationMinutes: 45 };
+    const later = { ...morning, sourceId: "m2", durationMinutes: 45, startTime: new Date(day.start.getTime() + 60 * 60_000) };
     expect(deduplicateActivities([morning, later])).toHaveLength(2);
   });
 

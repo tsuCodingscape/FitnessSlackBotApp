@@ -131,6 +131,38 @@ describe("dailyMovementPoints", () => {
     ]);
   });
 
+  it("scores the same total whatever order fractional records arrive in", () => {
+    const minutes = (values: number[]) =>
+      dailyMovementPoints(values.map((durationMinutes) => record({ activityType: "exercise_minutes", durationMinutes })), DEFAULT_SCORING_CONFIG, tz)[0].points;
+    expect(minutes([10.1, 10.2, 9.7])).toBe(30);
+    expect(minutes([9.7, 10.2, 10.1])).toBe(30);
+  });
+
+  it("adds separate activities from different providers instead of keeping only the larger", () => {
+    // Steps from a watch, and a 20 km ride from a bike computer: different activities.
+    const [day] = dailyMovementPoints(
+      [record({ provider: "fitbit", steps: 10000 }), record({ provider: "garmin", activityType: "distance", distanceMeters: 20000 })],
+      DEFAULT_SCORING_CONFIG,
+      tz
+    );
+    expect(day.points).toBe(100 + 2000);
+  });
+
+  it("still counts one provider's steps and distance for the same walk once", () => {
+    const [day] = dailyMovementPoints(
+      [record({ provider: "garmin", steps: 10000 }), record({ provider: "garmin", activityType: "distance", distanceMeters: 7800 })],
+      DEFAULT_SCORING_CONFIG,
+      tz
+    );
+    expect(day.points).toBe(780);
+  });
+
+  it("closes each local day at the next local midnight across a DST change", () => {
+    const fallBack = new Date("2026-11-01T18:00:00Z"); // Nov 1, the 25-hour day in LA
+    const [day] = dailyMovementPoints([record({ steps: 100, startTime: fallBack })], DEFAULT_SCORING_CONFIG, tz);
+    expect(day.closesAt.toISOString()).toBe("2026-11-02T08:00:00.000Z");
+  });
+
   it("treats a zero conversion as contributing nothing instead of NaN or Infinity", () => {
     const config = { ...DEFAULT_SCORING_CONFIG, conversion: { ...DEFAULT_SCORING_CONFIG.conversion, metersPerMovementPoint: 0 } };
     const [day] = dailyMovementPoints([record({ steps: 1000 }), record({ activityType: "distance", distanceMeters: 0 })], config, tz);

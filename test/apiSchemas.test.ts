@@ -68,9 +68,29 @@ describe("createChallengeSchema", () => {
     expect(createChallengeSchema.safeParse({ ...valid, name: "x".repeat(101) }).success).toBe(false);
   });
 
-  it("validates the scoring config's real shape", () => {
-    expect(createChallengeSchema.safeParse({ ...valid, scoringConfig: DEFAULT_SCORING_CONFIG }).success).toBe(true);
-    expect(createChallengeSchema.safeParse({ ...valid, scoringConfig: { conversion: {} } }).success).toBe(false);
+  it("merges a partial scoring config over the defaults and validates the result", () => {
+    const partial = createChallengeSchema.parse({ ...valid, scoringConfig: { vp: { dailyTeamGoal: 5 } } });
+    expect(partial.scoringConfig.vp.dailyTeamGoal).toBe(5);
+    expect(partial.scoringConfig.vp.firstToDestination).toBe(DEFAULT_SCORING_CONFIG.vp.firstToDestination);
+    expect(createChallengeSchema.parse({ ...valid }).scoringConfig).toEqual(DEFAULT_SCORING_CONFIG);
+    expect(createChallengeSchema.safeParse({ ...valid, scoringConfig: { conversion: { stepsPerMovementPoint: 0 } } }).success).toBe(false);
+  });
+
+  it("rejects calendar dates that don't exist instead of rolling them over", () => {
+    for (const endDate of ["2026-13-01", "2026-12-32", "2027-02-30"]) {
+      expect(createChallengeSchema.safeParse({ ...valid, endDate }).success).toBe(false);
+    }
+  });
+
+  it("rejects datetimes without an offset, which would be read in the server's timezone", () => {
+    expect(createChallengeSchema.safeParse({ ...valid, endDate: "2026-12-28T23:59:59" }).success).toBe(false);
+    expect(createChallengeSchema.safeParse({ ...valid, endDate: "12/29/2026" }).success).toBe(false);
+    expect(createChallengeSchema.safeParse({ ...valid, endDate: "2026-12-29T00:00:00-08:00" }).success).toBe(true);
+  });
+
+  it("accepts epoch milliseconds", () => {
+    const end = Date.parse("2026-12-29T08:00:00Z");
+    expect(createChallengeSchema.parse({ ...valid, endDate: end }).endDate.getTime()).toBe(end);
   });
 });
 
@@ -87,6 +107,11 @@ describe("scoringConfigSchema", () => {
     const weights = { ...DEFAULT_SCORING_CONFIG, weights: { ...DEFAULT_SCORING_CONFIG.weights, achievements: 0.5 } };
     expect(scoringConfigSchema.safeParse(weights).success).toBe(false);
   });
+
+  it("accepts hand-rounded weights", () => {
+    const thirds = { teamObjectives: 0.333, individualConsistency: 0.333, rawActivity: 0.334, challengesAndEvents: 0, achievements: 0 };
+    expect(scoringConfigSchema.safeParse({ ...DEFAULT_SCORING_CONFIG, weights: thirds }).success).toBe(true);
+  });
 });
 
 describe("challenge status changes", () => {
@@ -96,8 +121,16 @@ describe("challenge status changes", () => {
     expect(canChangeStatus("paused", "active")).toBe(true);
     expect(canChangeStatus("active", "completed")).toBe(true);
     expect(canChangeStatus("completed", "draft")).toBe(false);
-    expect(canChangeStatus("completed", "active")).toBe(false);
     expect(canChangeStatus("active", "draft")).toBe(false);
+  });
+
+  it("lets an admin cancel a draft or reopen a challenge ended by mistake", () => {
+    expect(canChangeStatus("draft", "completed")).toBe(true);
+    expect(canChangeStatus("completed", "active")).toBe(true);
+  });
+
+  it("rejects unknown fields on update instead of silently ignoring them", () => {
+    expect(updateChallengeSchema.safeParse({ name: "Renamed" }).success).toBe(false);
   });
 
   it("rejects a null end date on update", () => {
@@ -110,6 +143,11 @@ describe("other request schemas", () => {
     expect(createTeamSchema.safeParse({ challengeId: "c", name: "   " }).success).toBe(false);
     expect(createTeamSchema.safeParse({ challengeId: "c", name: "Phoenix", colorHex: "not-a-color" }).success).toBe(false);
     expect(createTeamSchema.safeParse({ challengeId: "c", name: "Phoenix", colorHex: "#ff8800" }).success).toBe(true);
+  });
+
+  it("accepts Slack emoji shortcodes and counts name length in characters", () => {
+    expect(createTeamSchema.safeParse({ challengeId: "c", name: "Runners", emoji: ":woman-running::skin-tone-4:" }).success).toBe(true);
+    expect(createTeamSchema.safeParse({ challengeId: "c", name: `${"x".repeat(99)}🏃` }).success).toBe(true);
   });
 
   it("rejects blank invite fields", () => {

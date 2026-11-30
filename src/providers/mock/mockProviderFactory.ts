@@ -40,8 +40,10 @@ export function createMockProvider(key: ProviderKey): ActivityProvider {
         dayStart = nextDayStartInTimezone(dayStart, timeZone)
       ) {
         const dayKey = dayKeyInTimezone(dayStart, timeZone);
-        const isRestDay = rand() < 0.12; // ~12% chance of a low-activity day, like real life
+        // Everything about a day comes from that day's own seed, so a re-sync
+        // with a different window returns the same numbers for it.
         const dayRand = seededRandom(`${key}:${userId}:${dayKey}`);
+        const isRestDay = dayRand() < 0.12; // ~12% chance of a low-activity day, like real life
 
         const steps = isRestDay
           ? randomInt(dayRand, 500, 3000)

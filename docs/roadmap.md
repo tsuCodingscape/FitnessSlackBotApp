@@ -87,8 +87,9 @@ Production deployment on Postgres (#30) is needed before any external customer; 
 Issue text lives only in [backlog.md](backlog.md). To create the labels, milestones and issues on GitHub (needs a working, authenticated `gh` and write access to the repo):
 
 ```bash
-node docs/create-issues.mjs --dry-run   # print what would be created; never calls gh
+node docs/create-issues.mjs --offline   # check the backlog parses; never calls gh
+node docs/create-issues.mjs --dry-run   # compare with GitHub and print the plan; never writes
 node docs/create-issues.mjs             # create anything missing
 ```
 
-The script is safe to re-run: labels are updated in place, and milestones and issues whose title already exists are skipped. If you change an issue's title in the backlog after creating it, the script will treat it as new, so rename it on GitHub too.
+Backlog headings are GitHub issue numbers, and the script matches issues by number, so retitling or reprioritizing an issue never creates a duplicate. It only creates missing labels, milestones and issues; it never edits existing ones. Instead, the dry run warns when an existing issue's title, labels, milestone or body has drifted from the backlog (ticked checkboxes don't count), so you can fix whichever side is wrong. `npm test` also checks that the backlog parses and that its summary table matches the sections.

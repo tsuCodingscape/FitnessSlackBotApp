@@ -23,6 +23,14 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
       return;
     }
   }
+  // Errors that already carry a 4xx status, e.g. express.json() rejecting a
+  // malformed or oversized body, are the client's fault, not a server crash.
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === "number" && status >= 400 && status < 500) {
+    const expose = (err as { expose?: unknown }).expose === true && err instanceof Error;
+    res.status(status).json({ error: expose ? err.message : "Bad request" });
+    return;
+  }
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 }

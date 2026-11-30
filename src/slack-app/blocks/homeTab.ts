@@ -10,6 +10,8 @@ export interface HomeTabData {
   personalStreakDays: number;
   personalVp: number;
   personalRank?: number;
+  /** False when the challenge doesn't rank individuals (team_only / private): hides "My Rank". */
+  showPersonalRank?: boolean;
   teamName?: string;
   teamRank?: number;
   teamVp?: number;
@@ -41,7 +43,9 @@ export function buildHomeTabView(data: HomeTabData) {
         { type: "mrkdwn", text: `*Today:*\n${data.personalTodaySteps.toLocaleString()} / ${data.personalDailyGoalSteps.toLocaleString()} steps` },
         { type: "mrkdwn", text: `*Streak:*\n${data.personalStreakDays} day${data.personalStreakDays === 1 ? "" : "s"} 🔥` },
         { type: "mrkdwn", text: `*My VP:*\n${data.personalVp}` },
-        { type: "mrkdwn", text: `*My Rank:*\n${data.personalRank ? `#${data.personalRank}` : "—"}` },
+        ...(data.showPersonalRank === false
+          ? []
+          : [{ type: "mrkdwn" as const, text: `*My Rank:*\n${data.personalRank ? `#${data.personalRank}` : "—"}` }]),
       ],
     },
   ];

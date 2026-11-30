@@ -1,6 +1,15 @@
 import { describe, it, expect } from "vitest";
 import { buildLeaderboard, buildMostImprovedLeaderboard } from "../src/game-engine/leaderboard.js";
-import { teamsThatWentFromLastToFirst } from "../src/game-engine/leaderboard.js";
+import { teamsThatWentFromLastToFirst, individualRankingsVisible } from "../src/game-engine/leaderboard.js";
+
+describe("individualRankingsVisible", () => {
+  it("ranks individuals only in public and anonymous challenges", () => {
+    expect(individualRankingsVisible("public")).toBe(true);
+    expect(individualRankingsVisible("anonymous")).toBe(true);
+    expect(individualRankingsVisible("team_only")).toBe(false);
+    expect(individualRankingsVisible("private")).toBe(false);
+  });
+});
 
 describe("buildLeaderboard", () => {
   it("ranks by VP descending, then movement points as a tiebreak", () => {

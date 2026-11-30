@@ -12,6 +12,7 @@ import {
   getIndividualLeaderboard,
 } from "./queries.js";
 import { prisma } from "./db.js";
+import { individualRankingsVisible } from "../game-engine/index.js";
 
 /**
  * Socket Mode is used for local/dev so the bot works without a public
@@ -44,10 +45,13 @@ app.event("app_home_opened", async ({ event, client }) => {
   if (!challenge) return;
 
   const user = await getUserBySlackId(org.id, event.user);
+  // team_only and private challenges don't rank individuals (the API returns
+  // 403 for them), so don't compute or show a personal rank either.
+  const showPersonalRank = individualRankingsVisible(challenge.visibilityMode);
   const [teamLeaderboard, boardProgress, individualLeaderboard] = await Promise.all([
     getTeamLeaderboard(challenge.id),
     getTeamBoardProgress(challenge.id),
-    getIndividualLeaderboard(challenge.id),
+    showPersonalRank ? getIndividualLeaderboard(challenge.id) : Promise.resolve([]),
   ]);
 
   let teamName: string | undefined;
@@ -97,6 +101,7 @@ app.event("app_home_opened", async ({ event, client }) => {
       personalStreakDays,
       personalVp,
       personalRank,
+      showPersonalRank,
       teamName,
       teamRank,
       teamVp,

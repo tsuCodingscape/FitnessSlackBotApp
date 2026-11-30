@@ -55,7 +55,8 @@ export interface MovementPointsEvent {
  * team's running total first crossed the goal - not by current totals, or a
  * team that arrived later but has since pulled ahead would steal "first to
  * destination". Teams arriving at the same instant are tie-broken by the
- * larger running total at that moment.
+ * larger running total at that moment (counting every event at that
+ * instant), then by teamId so the result never depends on input order.
  */
 export function rankTeamsByChapterArrival(
   teams: Array<{ teamId: string; events: MovementPointsEvent[] }>,
@@ -65,15 +66,23 @@ export function rankTeamsByChapterArrival(
   for (const team of teams) {
     const events = [...team.events].sort((a, b) => a.at.getTime() - b.at.getTime());
     let total = 0;
-    for (const event of events) {
-      total += event.points;
-      if (total >= chapterGoal) {
-        arrivals.push({ teamId: team.teamId, arrivedAt: event.at.getTime(), totalAtArrival: total });
-        break;
-      }
+    for (let i = 0; i < events.length; i++) {
+      total += events[i].points;
+      if (total < chapterGoal) continue;
+      // Mock and daily-summary activities often share an end time, so take
+      // in the rest of this instant before recording the total.
+      const arrivedAt = events[i].at.getTime();
+      while (i + 1 < events.length && events[i + 1].at.getTime() === arrivedAt) total += events[++i].points;
+      arrivals.push({ teamId: team.teamId, arrivedAt, totalAtArrival: total });
+      break;
     }
   }
   return arrivals
-    .sort((a, b) => a.arrivedAt - b.arrivedAt || b.totalAtArrival - a.totalAtArrival)
+    .sort(
+      (a, b) =>
+        a.arrivedAt - b.arrivedAt ||
+        b.totalAtArrival - a.totalAtArrival ||
+        (a.teamId < b.teamId ? -1 : a.teamId > b.teamId ? 1 : 0)
+    )
     .map((a) => a.teamId);
 }

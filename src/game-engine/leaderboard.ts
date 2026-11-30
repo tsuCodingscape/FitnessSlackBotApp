@@ -14,6 +14,14 @@ export interface RankableEntity {
  * Ties in both are given equal rank (dense ranking), matching how a
  * displayed leaderboard should read to participants.
  */
+/**
+ * Whether a challenge's visibilityMode allows ranking individuals.
+ * team_only and private challenges only compare teams.
+ */
+export function individualRankingsVisible(visibilityMode: string): boolean {
+  return visibilityMode !== "team_only" && visibilityMode !== "private";
+}
+
 export function buildLeaderboard(entities: RankableEntity[]): LeaderboardEntry[] {
   const sorted = [...entities].sort((a, b) => b.vp - a.vp || b.movementPoints - a.movementPoints);
 

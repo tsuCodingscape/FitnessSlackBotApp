@@ -65,4 +65,24 @@ describe("rankTeamsByChapterArrival", () => {
     );
     expect(ranking).toEqual(["b", "a"]);
   });
+
+  it("counts every event at the arrival instant, whatever order they come in", () => {
+    // Team a crosses with 100 then adds 500 at the same instant: 600 beats b's 200.
+    for (const aEvents of [[100, 500], [500, 100]]) {
+      const ranking = rankTeamsByChapterArrival(
+        [
+          { teamId: "a", events: aEvents.map((points) => ({ at: day(2), points })) },
+          { teamId: "b", events: [{ at: day(2), points: 200 }] },
+        ],
+        100
+      );
+      expect(ranking).toEqual(["a", "b"]);
+    }
+  });
+
+  it("orders exact ties by teamId so input order can't decide them", () => {
+    const team = (teamId: string) => ({ teamId, events: [{ at: day(2), points: 600 }] });
+    expect(rankTeamsByChapterArrival([team("b"), team("a")], 500)).toEqual(["a", "b"]);
+    expect(rankTeamsByChapterArrival([team("a"), team("b")], 500)).toEqual(["a", "b"]);
+  });
 });

@@ -2,7 +2,7 @@
 
 Source: gaps found while building and running the MVP scaffold (code review plus the first full `npm run demo` run) against the PRD. Updated for PR #1 (schema fix, timezone-aware days, chapter arrival order, Champion/Comeback Kid achievements, API error handling).
 
-This file is the single source for the GitHub issues: `docs/create-issues.mjs` reads every `### N. Title` section below and turns it into an issue. N is the GitHub issue number (#1 is PR #1, so issues start at #2); give a new issue the next unused number and correct it if GitHub assigns a different one. Edit the issue text here, not in the script. Each issue's metadata is the HTML comment directly under its heading; `#### ` headings become `## ` in the issue body.
+This file is the single source for the GitHub issues: `docs/create-issues.mjs` reads every `### N. Title` section below and turns it into an issue. N is the GitHub issue number (#1 is PR #1, so issues start at #2); give a new issue the next unused number. The dry run shows the number GitHub will probably assign, and the real run tells you if it assigned a different one. The script also checks that the summary table matches the sections. Edit the issue text here, not in the script. Each issue's metadata is the HTML comment directly under its heading; `#### ` headings become `## ` in the issue body.
 
 Priority key: P0 = blocks a real pilot, P1 = needed for a credible launch, P2 = important, P3 = later.
 Size key: S (<=2 days), M (~1 week), L (~2 weeks), XL (>2 weeks / needs a spike).
@@ -77,7 +77,7 @@ PRD 9, 39, 41; prisma/seed.ts; src/game-engine/scoring.ts; src/providers/mock/mo
 #### Scope
 - Compute normalized (0-1) sub-scores per team in one place (shared by API and Slack queries).
 - Make the ranking mode a challenge setting: `vp` or `blended`, weights editable by admin.
-- Replace the four copies of team movement aggregation (API leaderboard route, `getTeamLeaderboard` and `getTeamBoardProgress` in src/slack-app/queries.ts, seed) with one standings service; fold the per-user `getIndividualLeaderboard` into it too.
+- Replace the five copies of team movement aggregation (API leaderboard route, `getTeamLeaderboard` and `getTeamBoardProgress` in src/slack-app/queries.ts, the team timelines in settleChallenge, seed) with one standings service; fold the per-user `getIndividualLeaderboard` into it too.
 - Load activity once per request: the Home tab currently scans all challenge activity three times per open.
 
 #### Acceptance criteria
@@ -150,7 +150,7 @@ PRD 15; src/slack-app/app.ts; prisma SlackInstallation
 <!-- labels: P0, slack | size: L -->
 
 #### Context
-The invitation -> join -> pick team -> choose avatar -> connect device journey (PRD section 6) is not implemented; users only exist if an admin adds them through the API. `/fitness today` tells unknown users to "click Join Challenge in the announcement", but no such button exists. On the Home tab, `view_leaderboard`, `view_team`, `connect_device` and `invite_coworker` just ack. (Personal rank is computed and shown since PR #1.)
+The invitation -> join -> pick team -> choose avatar -> connect device journey (PRD section 6) is not implemented; users only exist if an admin adds them through the API. `/fitness today` tells unknown users to "click Join Challenge in the announcement", but no such button exists. On the Home tab, `view_leaderboard`, `view_team`, `connect_device` and `invite_coworker` only acknowledge the click. (Personal rank is computed and shown since PR #1.)
 
 #### Scope
 - Admin-posted announcement with a [Join Challenge] button.
@@ -203,13 +203,13 @@ Typecheck and 46 unit tests pass, but only pure logic is tested. Ingest, settlem
 - [ ] Integration tests fail if settlement double-awards.
 
 #### References
-README "Verified state"; package.json; prisma/schema.prisma
+README "Verified state of this scaffold"; package.json; prisma/schema.prisma
 
 ### 10. [P1] Enforce visibility modes and privacy controls everywhere
 <!-- labels: P1, privacy, slack | size: M -->
 
 #### Context
-visibilityMode (public / team_only / anonymous / private) is honored only by the REST leaderboard, and only partly: anonymous aliases ("Team A", "Participant 1") depend on unordered query results, so they can change between requests, and the response still carries real team and user ids. The Slack leaderboard, `/fitness team` and the Home tab always show real names. Participants have no way to leave a challenge, disconnect a device or delete their data from Slack.
+visibilityMode (public / team_only / anonymous / private) is honored only by the REST leaderboard, and only partly: anonymous aliases ("Team A", "Participant 1") depend on unordered query results, so they can change between requests, and the response still carries real team and user ids. The Slack leaderboard and `/fitness team` always show real team and user names, and the team endpoint ignores `team_only` and `private`. Participants have no way to leave a challenge, disconnect a device or delete their data from Slack.
 
 #### Scope
 - Single `applyVisibility()` helper used by API, slash commands and Home tab, with stable aliases and no real ids in anonymous mode.
@@ -238,7 +238,7 @@ Device connections carry placeholder fields (`accessToken`, `refreshToken`) with
 - Generic OAuth2 connect/callback endpoints with `state` and PKCE where supported.
 - Encrypt tokens at rest (KMS or libsodium envelope); never log them.
 - Refresh-token handling, revocation webhooks, and a "re-connect your device" DM when a connection breaks.
-- Replace the mock registry entries behind `USE_MOCK_PROVIDERS` per provider.
+- Add the `USE_MOCK_PROVIDERS` flag (the registry comments and README describe it, but nothing reads it yet) and switch each provider's registry entry on it.
 
 #### Acceptance criteria
 - [ ] Connect, disconnect and token refresh work against a sandbox provider.
@@ -323,7 +323,7 @@ PRD 31, 44
 <!-- labels: P2, anti-cheat | size: M -->
 
 #### Context
-Detection today is four simple thresholds. Flagged activity is stored (`flagged=true`) but there is no way for an admin to review it, and several PRD signals are absent. A re-sync that now rejects an activity (strict mode) leaves the row accepted by an earlier sync in place.
+Detection today is three per-activity limits (steps, minutes, distance) plus a round-number check on manual entries. Flagged activity is stored (`flagged=true`) but there is no way for an admin to review it, and several PRD signals are absent. A re-sync that now rejects an activity (strict mode) leaves the row accepted by an earlier sync in place.
 
 #### Scope
 - Admin review queue: approve / reject / explain, with audit entries.
@@ -591,7 +591,7 @@ The scaffold runs on SQLite. Production needs Postgres (provider switch, native 
 - [ ] Staging deployment passes the integration test suite against Postgres.
 
 #### References
-README "Going to production"; docker-compose.yml; prisma/schema.prisma
+README "What's mocked vs. real" (Database row); docker-compose.yml; prisma/schema.prisma
 
 ### 31. [P3] Enterprise: SSO/SCIM, HRIS, multi-challenge, multi-workspace, public API, white-label
 <!-- labels: P3, enterprise | size: XL -->

@@ -24,7 +24,7 @@ import type { ScoringConfig } from "../shared/types.js";
  * it only settles "new" VP since the last run. For the MVP demo/seed we
  * run it once as a batch over the whole challenge history, which is why
  * it's idempotent-unsafe to call twice without clearing VpTransaction
- * first (documented in README).
+ * first (tracked in GitHub issue #4, see docs/backlog.md).
  */
 export async function settleChallenge(prisma: PrismaClient, challengeId: string) {
   const challenge = await prisma.challenge.findUniqueOrThrow({

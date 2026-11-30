@@ -1,6 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_SCORING_CONFIG } from "../src/shared/types.js";
-import { movementPointsForActivity, sumMovementPoints, metDailyGoal, blendedTeamScore } from "../src/game-engine/scoring.js";
+import {
+  movementPointsForActivity,
+  sumMovementPoints,
+  metDailyGoal,
+  blendedTeamScore,
+  dailyMovementPoints,
+  movementPointsByTeam,
+  type DatedScorableActivity,
+} from "../src/game-engine/scoring.js";
 
 describe("movementPointsForActivity", () => {
   it("converts steps using the configured ratio", () => {
@@ -71,5 +79,78 @@ describe("blendedTeamScore", () => {
       DEFAULT_SCORING_CONFIG
     );
     expect(consistentTeamTeam).toBeGreaterThan(stepsArmsRaceTeam);
+  });
+});
+
+describe("dailyMovementPoints", () => {
+  const tz = "America/Los_Angeles";
+  const morning = new Date("2026-11-03T16:00:00Z"); // 8am PST, Nov 3
+  const record = (overrides: Partial<DatedScorableActivity>): DatedScorableActivity => ({
+    userId: "u1",
+    activityType: "steps",
+    startTime: morning,
+    ...overrides,
+  });
+
+  it("counts a walk reported as both steps and distance once, not twice", () => {
+    // 10,000 steps = 100 points; the same walk's 7,800 m would be 780 on its own.
+    const [day] = dailyMovementPoints(
+      [record({ steps: 10000 }), record({ activityType: "distance", distanceMeters: 7800 })],
+      DEFAULT_SCORING_CONFIG,
+      tz
+    );
+    expect(day.points).toBe(780); // the larger of the two, not 880
+  });
+
+  it("doesn't lose points when a day arrives as many small records", () => {
+    const samples = Array.from({ length: 200 }, () => record({ steps: 50 }));
+    expect(dailyMovementPoints(samples, DEFAULT_SCORING_CONFIG, tz)[0].points).toBe(100);
+    // Rounding each record first would give 0.
+    expect(sumMovementPoints(samples, DEFAULT_SCORING_CONFIG)).toBe(0);
+  });
+
+  it("adds exercise minutes on top of walking", () => {
+    const [day] = dailyMovementPoints(
+      [record({ steps: 10000 }), record({ activityType: "exercise_minutes", durationMinutes: 30 })],
+      DEFAULT_SCORING_CONFIG,
+      tz
+    );
+    expect(day.points).toBe(130);
+  });
+
+  it("buckets by local day and credits each day when it closes", () => {
+    const lateEvening = new Date("2026-11-04T07:30:00Z"); // 11:30pm PST, still Nov 3
+    const days = dailyMovementPoints(
+      [record({ steps: 5000 }), record({ steps: 5000, startTime: lateEvening }), record({ userId: "u2", steps: 3000 })],
+      DEFAULT_SCORING_CONFIG,
+      tz
+    );
+    expect(days.map((d) => [d.userId, d.dayKey, d.points, d.closesAt.toISOString()])).toEqual([
+      ["u1", "2026-11-03", 100, "2026-11-04T08:00:00.000Z"],
+      ["u2", "2026-11-03", 30, "2026-11-04T08:00:00.000Z"],
+    ]);
+  });
+
+  it("treats a zero conversion as contributing nothing instead of NaN or Infinity", () => {
+    const config = { ...DEFAULT_SCORING_CONFIG, conversion: { ...DEFAULT_SCORING_CONFIG.conversion, metersPerMovementPoint: 0 } };
+    const [day] = dailyMovementPoints([record({ steps: 1000 }), record({ activityType: "distance", distanceMeters: 0 })], config, tz);
+    expect(day.points).toBe(10);
+  });
+});
+
+describe("movementPointsByTeam", () => {
+  it("sums members' daily points and leaves out users without a team", () => {
+    const at = new Date("2026-11-03T16:00:00Z");
+    const totals = movementPointsByTeam(
+      [
+        { userId: "a", activityType: "steps", steps: 10000, startTime: at },
+        { userId: "b", activityType: "steps", steps: 5000, startTime: at },
+        { userId: "loner", activityType: "steps", steps: 9000, startTime: at },
+      ],
+      new Map([["a", "t1"], ["b", "t1"]]),
+      DEFAULT_SCORING_CONFIG,
+      "UTC"
+    );
+    expect([...totals]).toEqual([["t1", 150]]);
   });
 });

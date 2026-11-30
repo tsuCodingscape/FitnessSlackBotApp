@@ -3,7 +3,7 @@ import { PrismaClient, type Prisma } from "@prisma/client";
 import { DEFAULT_SCORING_CONFIG } from "../src/shared/types.js";
 import { ingestActivityForUser } from "../src/providers/ingest.js";
 import { settleChallenge } from "../src/scripts/settleChallenge.js";
-import { addDaysInTimezone, buildLeaderboard, movementPointsForActivity, startOfDayInTimezone } from "../src/game-engine/index.js";
+import { addDaysInTimezone, buildLeaderboard, movementPointsByTeam, startOfDayInTimezone } from "../src/game-engine/index.js";
 
 const prisma = new PrismaClient();
 
@@ -135,7 +135,7 @@ async function main() {
       antiCheatMode: "moderate",
     });
     console.log(
-      `  synced ${demoUser.displayName} (${demoUser.provider}): ${result.inserted} activities, ${result.deduped} deduped, ${result.flagged} flagged`
+      `  synced ${demoUser.displayName} (${demoUser.provider}): ${result.stored} activities, ${result.deduped} deduped, ${result.flagged} flagged`
     );
   }
 
@@ -145,21 +145,14 @@ async function main() {
   // --- Print the resulting leaderboard, proving the pipeline works end to end ---
   const scoringConfig = DEFAULT_SCORING_CONFIG;
   const teamRows = await prisma.team.findMany({ where: { challengeId: challenge.id }, include: { vpTransactions: true } });
-  const activities = await prisma.activity.findMany({
-    where: { challengeId: challenge.id, flagged: false },
-    include: { user: { include: { teamMemberships: true } } },
-  });
-  const movementByTeam = new Map<string, number>();
-  for (const activity of activities) {
-    const membership = activity.user.teamMemberships.find(
-      (m: { teamId: string }) => teamRows.some((t: { id: string }) => t.id === m.teamId)
-    );
-    if (!membership) continue;
-    movementByTeam.set(
-      membership.teamId,
-      (movementByTeam.get(membership.teamId) ?? 0) + movementPointsForActivity(activity, scoringConfig)
-    );
-  }
+  const activities = await prisma.activity.findMany({ where: { challengeId: challenge.id, flagged: false } });
+  const memberships = await prisma.teamMembership.findMany({ where: { team: { challengeId: challenge.id } } });
+  const movementByTeam = movementPointsByTeam(
+    activities,
+    new Map(memberships.map((m: { userId: string; teamId: string }) => [m.userId, m.teamId])),
+    scoringConfig,
+    TIMEZONE
+  );
   const leaderboard = buildLeaderboard(
     teamRows.map((t: { id: string; name: string; emoji: string; vpTransactions: { amount: number }[] }) => ({
       id: t.id,

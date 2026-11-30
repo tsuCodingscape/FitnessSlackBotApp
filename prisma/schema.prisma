@@ -232,9 +232,11 @@ model Activity {
   flagged        Boolean      @default(false) // anti-cheat: flagged for review, not yet counted
 
   // De-dup key: same provider can't double-report the same source activity
-  // within a challenge. Scoped per challenge so a user in two overlapping
-  // challenges gets the activity counted in each.
-  @@unique([challengeId, provider, sourceId])
+  // for a user within a challenge. Scoped per challenge so a user in two
+  // overlapping challenges gets the activity counted in each, and per user
+  // because providers may reuse ids across users (e.g. a daily summary
+  // keyed by date), which would otherwise overwrite one user with another.
+  @@unique([challengeId, userId, provider, sourceId])
   @@index([userId, challengeId, startTime])
 }
 

@@ -51,9 +51,13 @@ zero external accounts or credentials.
 ## Verified state of this scaffold
 
 - `npm install`, `npm run typecheck` (strict TypeScript, zero errors), and
-  `npm test` (unit tests covering the entire game engine - scoring,
-  chapters, streaks, timezone day buckets, achievements, leaderboards - and cross-provider
-  de-duplication) all pass as committed.
+  `npm test` all pass as committed. The tests cover the game engine
+  (scoring, chapters, streaks, timezone day buckets, achievements,
+  leaderboards), the ingest pipeline (validation, anti-cheat, cross-provider
+  de-duplication), API request validation and Slack message formatting, plus
+  integration tests that run ingest, settlement and the admin API against a
+  throwaway SQLite database (created with `prisma db push` in a temp
+  directory; `prisma/dev.db` is never touched).
 - `npm run db:generate` / `db:push` / `demo` need to reach
   `binaries.prisma.sh` to download Prisma's query engine the first time -
   a normal one-time step for any Prisma project. If you're running this in
@@ -74,8 +78,14 @@ npm run db:push       # creates prisma/dev.db (SQLite, zero setup)
 npm run demo          # seeds a "Summer Sprint" challenge, simulates 20 days
                        # of activity for 6 employees across 2 teams, settles
                        # Victory Points, and prints the resulting leaderboard
-npm test               # unit tests for the game engine + de-dup logic
+npm test               # unit + integration tests (builds its own temp databases)
 ```
+
+If you already have a `prisma/dev.db` from an older version, `npm run db:push`
+may stop with a data-loss warning when a unique constraint changes. Re-run it as
+`npx prisma db push --accept-data-loss` (existing rows are kept when the new
+constraint is wider than the old one, as with the Activity key that added
+`userId`), or delete `prisma/dev.db` and seed again with `npm run demo`.
 
 To run the actual services:
 

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db.js";
+import { challengeIdQuery } from "../schemas.js";
 
 export const prizesRouter = Router();
 
@@ -34,7 +35,13 @@ prizesRouter.post("/", async (req, res) => {
 });
 
 prizesRouter.get("/", async (req, res) => {
-  const challengeId = req.query.challengeId as string;
+  // Required: without it every challenge's prizes would be returned.
+  const query = challengeIdQuery.safeParse(req.query);
+  if (!query.success) {
+    res.status(400).json({ error: query.error.flatten() });
+    return;
+  }
+  const { challengeId } = query.data;
   const prizes = await prisma.prize.findMany({ where: { challengeId } });
   res.json(prizes);
 });

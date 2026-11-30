@@ -49,7 +49,9 @@ export function createMockProvider(key: ProviderKey): ActivityProvider {
         const exerciseMinutes = isRestDay ? 0 : randomInt(dayRand, 0, baseActivityLevel * 6);
         const distanceMeters = Math.round(steps * 0.78); // ~0.78m average stride
 
-        const dayEnd = new Date(nextDayStartInTimezone(dayStart, timeZone).getTime() - 1000);
+        // Today's record covers the day so far: an end time after `until`
+        // would be in the future and skew "who arrived first" ordering.
+        const dayEnd = new Date(Math.min(nextDayStartInTimezone(dayStart, timeZone).getTime() - 1000, until.getTime()));
 
         activities.push({
           userId,

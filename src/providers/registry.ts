@@ -1,6 +1,7 @@
 import type { ActivityProvider } from "./types.js";
 import type { ProviderKey } from "../shared/types.js";
 import {
+  createMockProvider,
   mockAppleHealth,
   mockGarmin,
   mockFitbit,
@@ -23,10 +24,13 @@ const registry: Record<ProviderKey, ActivityProvider> = {
   garmin: mockGarmin,
   fitbit: mockFitbit,
   google_health_connect: mockGoogleHealthConnect,
-  samsung_health: mockGoogleHealthConnect, // no dedicated mock yet; reuse the generic simulator
-  oura: mockGoogleHealthConnect,
-  manual: mockGoogleHealthConnect,
-  mock: mockGoogleHealthConnect,
+  // No dedicated mocks yet: reuse the generic simulator, but under each key's
+  // own name so records carry the right provider (and dedup priority) and
+  // two connections never produce identical sourceIds.
+  samsung_health: createMockProvider("samsung_health"),
+  oura: createMockProvider("oura"),
+  manual: createMockProvider("manual"),
+  mock: createMockProvider("mock"),
 };
 
 export function getProvider(key: ProviderKey): ActivityProvider {

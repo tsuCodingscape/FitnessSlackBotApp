@@ -3,7 +3,7 @@ import { PrismaClient, type Prisma } from "@prisma/client";
 import { DEFAULT_SCORING_CONFIG } from "../src/shared/types.js";
 import { ingestActivityForUser } from "../src/providers/ingest.js";
 import { settleChallenge } from "../src/scripts/settleChallenge.js";
-import { buildLeaderboard, movementPointsForActivity, startOfDayInTimezone } from "../src/game-engine/index.js";
+import { addDaysInTimezone, buildLeaderboard, movementPointsForActivity, startOfDayInTimezone } from "../src/game-engine/index.js";
 
 const prisma = new PrismaClient();
 
@@ -48,7 +48,7 @@ async function main() {
   // midnight means each simulated day lines up with a calendar day in the
   // challenge's timezone, and the last one is today.
   const startDate = startOfDayInTimezone(addDays(new Date(), -20), TIMEZONE);
-  const endDate = addDays(startDate, 28);
+  const endDate = addDaysInTimezone(startDate, 28, TIMEZONE);
 
   const challenge = await prisma.challenge.create({
     data: {
@@ -76,10 +76,10 @@ async function main() {
       },
       chapters: {
         create: [
-          { order: 1, name: "Beach Dash", startDate, endDate: addDays(startDate, 7), distanceGoal: 500 },
-          { order: 2, name: "Mountain Climb", startDate: addDays(startDate, 7), endDate: addDays(startDate, 14), distanceGoal: 1100 },
-          { order: 3, name: "City Race", startDate: addDays(startDate, 14), endDate: addDays(startDate, 21), distanceGoal: 1800 },
-          { order: 4, name: "Championship", startDate: addDays(startDate, 21), endDate, distanceGoal: 2600 },
+          { order: 1, name: "Beach Dash", startDate, endDate: addDaysInTimezone(startDate, 7, TIMEZONE), distanceGoal: 500 },
+          { order: 2, name: "Mountain Climb", startDate: addDaysInTimezone(startDate, 7, TIMEZONE), endDate: addDaysInTimezone(startDate, 14, TIMEZONE), distanceGoal: 1100 },
+          { order: 3, name: "City Race", startDate: addDaysInTimezone(startDate, 14, TIMEZONE), endDate: addDaysInTimezone(startDate, 21, TIMEZONE), distanceGoal: 1800 },
+          { order: 4, name: "Championship", startDate: addDaysInTimezone(startDate, 21, TIMEZONE), endDate, distanceGoal: 2600 },
         ],
       },
     },

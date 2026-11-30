@@ -1,6 +1,11 @@
 import { Router } from "express";
 import { prisma } from "../db.js";
-import { buildLeaderboard, movementPointsForActivity, type ScorableActivity } from "../../game-engine/index.js";
+import {
+  buildLeaderboard,
+  individualRankingsVisible,
+  movementPointsForActivity,
+  type ScorableActivity,
+} from "../../game-engine/index.js";
 import type { ScoringConfig } from "../../shared/types.js";
 
 export const leaderboardRouter = Router();
@@ -55,7 +60,7 @@ leaderboardRouter.get("/:challengeId/individuals", async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  if (challenge.visibilityMode === "team_only" || challenge.visibilityMode === "private") {
+  if (!individualRankingsVisible(challenge.visibilityMode)) {
     res.status(403).json({ error: `Individual leaderboard disabled for visibilityMode="${challenge.visibilityMode}"` });
     return;
   }

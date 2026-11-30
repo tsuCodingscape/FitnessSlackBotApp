@@ -1,13 +1,13 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import {
-  movementPointsForActivity,
+  dailyMovementPoints,
+  stepsByDay,
   metDailyGoal,
   streakRuns,
   streakMilestonesReached,
   teamsThatWentFromLastToFirst,
   rankTeamsByChapterArrival,
   evaluateUnlockedAchievements,
-  dayKeyInTimezone,
   type AchievementFacts,
   type MovementPointsEvent,
 } from "../game-engine/index.js";
@@ -26,7 +26,7 @@ import type { ScoringConfig } from "../shared/types.js";
  * it's idempotent-unsafe to call twice without clearing VpTransaction
  * first (tracked in GitHub issue #4, see docs/backlog.md).
  */
-export async function settleChallenge(prisma: PrismaClient, challengeId: string) {
+export async function settleChallenge(prisma: PrismaClient, challengeId: string, now: Date = new Date()) {
   const challenge = await prisma.challenge.findUniqueOrThrow({
     where: { id: challengeId },
     include: { chapters: { orderBy: { order: "asc" } }, teams: { include: { memberships: true } } },
@@ -50,17 +50,27 @@ export async function settleChallenge(prisma: PrismaClient, challengeId: string)
     for (const membership of team.memberships) teamIdByUserId.set(membership.userId, team.id);
   }
 
+  // Everything is computed first and written in one transaction at the end,
+  // so a failure part-way (e.g. a bad scoring config) can't leave a
+  // half-written ledger that a retry would then double-award.
+  const vpRows: Prisma.VpTransactionCreateManyInput[] = [];
+  const unlockedByUser = new Map<string, ReturnType<typeof evaluateUnlockedAchievements>>();
+
   // --- 1. Team movement timeline, chapter-arrival order, comebacks -------
-  // Points are credited when the activity ends, so arrival order reflects
-  // which team actually crossed each chapter goal first. Team results are
-  // worked out before the per-user pass since team achievements (Champion,
-  // Comeback Kid) depend on them.
+  // Each user's day is credited when the day closes, so arrival order and
+  // comebacks compare whole days, not who happened to sync first. Teams that
+  // reach a goal on the same day are ordered by that day's closing total. Team
+  // results are worked out before the per-user pass since team achievements
+  // (Champion, Comeback Kid) depend on them.
   const movementEventsByTeam = new Map<string, MovementPointsEvent[]>();
-  for (const activity of activities) {
-    const teamId = teamIdByUserId.get(activity.userId);
+  for (const day of dailyMovementPoints(activities, scoringConfig, challenge.timezone)) {
+    // A day that hasn't closed yet (today, mid-challenge) is still changing,
+    // so it can't decide who arrived first or came back from last place.
+    if (day.closesAt > now) continue;
+    const teamId = teamIdByUserId.get(day.userId);
     if (!teamId) continue;
     const events = movementEventsByTeam.get(teamId) ?? [];
-    events.push({ at: activity.endTime, points: movementPointsForActivity(activity, scoringConfig) });
+    events.push({ at: day.closesAt, points: day.points });
     movementEventsByTeam.set(teamId, events);
   }
   const teamTimelines = [...movementEventsByTeam.entries()].map(([teamId, events]) => ({ teamId, events }));
@@ -83,18 +93,14 @@ export async function settleChallenge(prisma: PrismaClient, challengeId: string)
   for (const [userId, userActivities] of activitiesByUser) {
     const teamId = teamIdByUserId.get(userId);
 
-    await prisma.vpTransaction.create({
-      data: { userId, teamId, challengeId, amount: scoringConfig.vp.participationBonus, reason: "participation_bonus" },
-    });
+    // Personal awards carry no teamId: team standings sum VP by team, so
+    // tagging these would make a team's VP grow with its headcount.
+    vpRows.push({ userId, challengeId, amount: scoringConfig.vp.participationBonus, reason: "participation_bonus" });
 
-    const stepsByDay = new Map<string, number>();
-    for (const a of userActivities) {
-      if (a.activityType !== "steps" || a.steps == null) continue;
-      const day = dayKeyInTimezone(a.startTime, challenge.timezone);
-      stepsByDay.set(day, (stepsByDay.get(day) ?? 0) + a.steps);
-    }
     const dailyGoalMet: Record<string, boolean> = {};
-    for (const [day, steps] of stepsByDay) dailyGoalMet[day] = metDailyGoal(steps, scoringConfig);
+    for (const [day, steps] of stepsByDay(userActivities, challenge.timezone)) {
+      dailyGoalMet[day] = metDailyGoal(steps, scoringConfig);
+    }
 
     // Settlement covers the whole challenge, so every streak counts - not
     // just the one still running on the last day.
@@ -104,15 +110,12 @@ export async function settleChallenge(prisma: PrismaClient, challengeId: string)
       0
     );
     if (milestones > 0) {
-      await prisma.vpTransaction.create({
-        data: {
-          userId,
-          teamId,
-          challengeId,
-          amount: milestones * scoringConfig.vp.streakBonus,
-          reason: "streak",
-          metadata: { streakRuns: runs },
-        },
+      vpRows.push({
+        userId,
+        challengeId,
+        amount: milestones * scoringConfig.vp.streakBonus,
+        reason: "streak",
+        metadata: { streakRuns: runs },
       });
     }
 
@@ -133,51 +136,57 @@ export async function settleChallenge(prisma: PrismaClient, challengeId: string)
       helpedTeamReachDailyGoalCount: Object.values(dailyGoalMet).filter(Boolean).length,
       movedTeamFromLastToFirst: teamId ? comebackTeams.has(teamId) : false,
     };
-    const unlocked = evaluateUnlockedAchievements(facts);
-    for (const achievement of unlocked) {
-      const achievementRow = await prisma.achievement.upsert({
-        where: { key: achievement.key },
-        create: { key: achievement.key, name: achievement.name, description: achievement.description, emoji: achievement.emoji },
-        update: {},
-      });
-      await prisma.userAchievement.upsert({
-        where: { userId_achievementId_challengeId: { userId, achievementId: achievementRow.id, challengeId } },
-        create: { userId, achievementId: achievementRow.id, challengeId },
-        update: {},
-      });
-    }
+    unlockedByUser.set(userId, evaluateUnlockedAchievements(facts));
 
     // Team daily-goal VP: award once per user per day the goal was hit,
     // attributed to their team (PRD Section 10: "Reach daily team goal +1").
     const daysGoalMet = Object.values(dailyGoalMet).filter(Boolean).length;
     if (daysGoalMet > 0 && teamId) {
-      await prisma.vpTransaction.create({
-        data: { teamId, challengeId, amount: daysGoalMet * scoringConfig.vp.dailyTeamGoal, reason: "daily_team_goal" },
-      });
+      vpRows.push({ teamId, challengeId, amount: daysGoalMet * scoringConfig.vp.dailyTeamGoal, reason: "daily_team_goal" });
     }
   }
 
   // --- 3. Chapter-arrival bonuses ----------------------------------------
   for (const { chapter, arrivalOrder } of arrivalOrderByChapter) {
     for (const [index, teamId] of arrivalOrder.entries()) {
-      await prisma.vpTransaction.create({
-        data: { teamId, challengeId, amount: scoringConfig.vp.chapterReached, reason: "chapter_reached", metadata: { chapter: chapter.name } },
-      });
+      vpRows.push({ teamId, challengeId, amount: scoringConfig.vp.chapterReached, reason: "chapter_reached", metadata: { chapter: chapter.name } });
       if (index === 0) {
-        await prisma.vpTransaction.create({
-          data: {
-            teamId,
-            challengeId,
-            amount: scoringConfig.vp.firstToDestination + scoringConfig.vp.chapterCompleteBonus,
-            reason: "first_to_destination",
-            metadata: { chapter: chapter.name },
-          },
+        vpRows.push({
+          teamId,
+          challengeId,
+          amount: scoringConfig.vp.firstToDestination + scoringConfig.vp.chapterCompleteBonus,
+          reason: "first_to_destination",
+          metadata: { chapter: chapter.name },
         });
       } else if (index === 1) {
-        await prisma.vpTransaction.create({
-          data: { teamId, challengeId, amount: scoringConfig.vp.secondToDestination, reason: "second_to_destination", metadata: { chapter: chapter.name } },
-        });
+        vpRows.push({ teamId, challengeId, amount: scoringConfig.vp.secondToDestination, reason: "second_to_destination", metadata: { chapter: chapter.name } });
       }
     }
   }
+
+  // --- 4. Write everything at once ----------------------------------------
+  const unlockedKeys = new Map([...unlockedByUser.values()].flat().map((a) => [a.key, a]));
+  await prisma.$transaction(async (tx) => {
+    await tx.vpTransaction.createMany({ data: vpRows });
+    // Each achievement definition once, not once per user who unlocked it.
+    const achievementIdByKey = new Map<string, string>();
+    for (const achievement of unlockedKeys.values()) {
+      const row = await tx.achievement.upsert({
+        where: { key: achievement.key },
+        create: { key: achievement.key, name: achievement.name, description: achievement.description, emoji: achievement.emoji },
+        update: {},
+      });
+      achievementIdByKey.set(achievement.key, row.id);
+    }
+    for (const [userId, unlocked] of unlockedByUser) {
+      for (const achievement of unlocked) {
+        const achievementId = achievementIdByKey.get(achievement.key)!;
+        await tx.userAchievement.upsert({
+          where: { userId_achievementId_challengeId: { userId, achievementId, challengeId } },
+          create: { userId, achievementId, challengeId },
+          update: {},
+        });
+      }
+    }
+  });
 }

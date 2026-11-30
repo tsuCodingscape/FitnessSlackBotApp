@@ -1,4 +1,5 @@
 import type { NormalizedActivity } from "../shared/types.js";
+import { dayKeyInTimezone } from "../game-engine/days.js";
 
 export type AntiCheatMode = "strict" | "moderate" | "relaxed";
 
@@ -17,21 +18,55 @@ const MAX_PLAUSIBLE_STEPS_PER_DAY = 60000; // elite ultramarathon territory; any
 const MAX_PLAUSIBLE_MINUTES_PER_DAY = 16 * 60; // > 16 hours of continuous "exercise" in a day
 const MAX_PLAUSIBLE_METERS_PER_DAY = 160934; // 100 miles
 
-export function findSuspiciousActivities(activities: NormalizedActivity[]): AntiCheatFinding[] {
+const DAILY_LIMITS = [
+  { activityType: "steps", metric: "steps", max: MAX_PLAUSIBLE_STEPS_PER_DAY, label: "step count", unit: "" },
+  { activityType: "exercise_minutes", metric: "durationMinutes", max: MAX_PLAUSIBLE_MINUTES_PER_DAY, label: "exercise duration", unit: " minutes" },
+  { activityType: "distance", metric: "distanceMeters", max: MAX_PLAUSIBLE_METERS_PER_DAY, label: "distance", unit: "m" },
+] as const;
+
+/**
+ * The limits are per day, so they apply to each user's total per local day
+ * (in `timeZone`), activity type and provider, not to each record: otherwise
+ * splitting 240k steps into four 59,999-step entries would pass. Totals stay
+ * per provider because two providers usually describe the same walk (dedup
+ * sorts that out), so adding them together would flag honest days.
+ *
+ * `alreadyStored` are rows from earlier syncs for the same days: they count
+ * toward the totals (so splitting a day across syncs doesn't pass either)
+ * but are never flagged here. Records are taken in time order and only the
+ * ones that take the day past the limit are flagged, so an implausible
+ * evening entry doesn't take the honest morning down with it.
+ */
+export function findSuspiciousActivities(
+  activities: NormalizedActivity[],
+  timeZone = "UTC",
+  alreadyStored: NormalizedActivity[] = []
+): AntiCheatFinding[] {
   const findings: AntiCheatFinding[] = [];
+  const incoming = new Set(activities);
+  for (const limit of DAILY_LIMITS) {
+    const days = new Map<string, NormalizedActivity[]>();
+    for (const activity of [...alreadyStored, ...activities]) {
+      if (activity.activityType !== limit.activityType) continue;
+      const key = `${activity.userId}:${activity.provider}:${dayKeyInTimezone(activity.startTime, timeZone)}`;
+      days.set(key, [...(days.get(key) ?? []), activity]);
+    }
+    for (const day of days.values()) {
+      // Stored rows first (they were accepted already), then incoming records by start time.
+      const ordered = [
+        ...day.filter((a) => !incoming.has(a)),
+        ...day.filter((a) => incoming.has(a)).sort((a, b) => a.startTime.getTime() - b.startTime.getTime()),
+      ];
+      let total = 0;
+      for (const activity of ordered) {
+        total += activity[limit.metric] ?? 0;
+        if (total > limit.max && incoming.has(activity)) {
+          findings.push({ activity, reason: `Implausible ${limit.label}: ${total}${limit.unit} in one day` });
+        }
+      }
+    }
+  }
   for (const activity of activities) {
-    if (activity.activityType === "steps" && (activity.steps ?? 0) > MAX_PLAUSIBLE_STEPS_PER_DAY) {
-      findings.push({ activity, reason: `Implausible step count: ${activity.steps} in one day` });
-    }
-    if (
-      activity.activityType === "exercise_minutes" &&
-      (activity.durationMinutes ?? 0) > MAX_PLAUSIBLE_MINUTES_PER_DAY
-    ) {
-      findings.push({ activity, reason: `Implausible exercise duration: ${activity.durationMinutes} minutes in one day` });
-    }
-    if (activity.activityType === "distance" && (activity.distanceMeters ?? 0) > MAX_PLAUSIBLE_METERS_PER_DAY) {
-      findings.push({ activity, reason: `Implausible distance: ${activity.distanceMeters}m in one day` });
-    }
     if (activity.provider === "manual" && (activity.steps ?? 0) > 0 && (activity.steps ?? 0) % 10000 === 0) {
       // Heuristic only, and deliberately weak: a suspiciously "round" manual
       // entry is a signal worth a second look, not proof of cheating.
@@ -49,17 +84,19 @@ export function findSuspiciousActivities(activities: NormalizedActivity[]): Anti
  */
 export function applyAntiCheatPolicy(
   activities: NormalizedActivity[],
-  mode: AntiCheatMode
+  mode: AntiCheatMode,
+  timeZone = "UTC",
+  alreadyStored: NormalizedActivity[] = []
 ): { accepted: NormalizedActivity[]; flagged: NormalizedActivity[]; rejected: NormalizedActivity[] } {
-  const findings = findSuspiciousActivities(activities);
-  const suspiciousSourceIds = new Set(findings.map((f) => f.activity.sourceId));
+  // Match findings by record, not sourceId: different providers can reuse the same id.
+  const suspicious = new Set(findSuspiciousActivities(activities, timeZone, alreadyStored).map((f) => f.activity));
 
   const accepted: NormalizedActivity[] = [];
   const flagged: NormalizedActivity[] = [];
   const rejected: NormalizedActivity[] = [];
 
   for (const activity of activities) {
-    if (!suspiciousSourceIds.has(activity.sourceId)) {
+    if (!suspicious.has(activity)) {
       accepted.push(activity);
       continue;
     }

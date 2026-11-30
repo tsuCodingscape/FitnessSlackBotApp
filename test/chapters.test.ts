@@ -27,6 +27,30 @@ describe("computeTeamProgress", () => {
   });
 });
 
+describe("computeTeamProgress edge cases", () => {
+  it("rounds down, so a team just short of its destination never reads 100%", () => {
+    const progress = computeTeamProgress("t", 1099, chapters);
+    expect(progress.currentChapterOrder).toBe(2);
+    expect(progress.percentComplete).toBe(99);
+  });
+
+  it("reports the full final chapter once the board is finished", () => {
+    const progress = computeTeamProgress("t", 5000, chapters);
+    expect(progress.percentComplete).toBe(100);
+    expect(progress.movementPointsIntoChapter).toBe(700); // 1800 - 1100
+  });
+
+  it("doesn't crash when a challenge has no chapters", () => {
+    expect(computeTeamProgress("t", 10, [])).toEqual({
+      teamId: "t",
+      currentChapterOrder: 0,
+      movementPointsIntoChapter: 0,
+      chapterDistanceGoal: 0,
+      percentComplete: 0,
+    });
+  });
+});
+
 describe("rankTeamsByChapterArrival", () => {
   const day = (n: number) => new Date(Date.UTC(2026, 8, n));
 

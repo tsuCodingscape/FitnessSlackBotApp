@@ -1,14 +1,8 @@
 import { Router } from "express";
-import { z } from "zod";
 import { prisma } from "../db.js";
+import { inviteSchema, organizationQuery } from "../schemas.js";
 
 export const participantsRouter = Router();
-
-const inviteSchema = z.object({
-  organizationId: z.string(),
-  slackUserId: z.string(),
-  displayName: z.string(),
-});
 
 // Invite / add a participant (PRD Section 29). Idempotent: re-inviting an
 // already-known Slack user just returns their existing profile, so retrying
@@ -21,12 +15,14 @@ participantsRouter.post("/invite", async (req, res) => {
   }
   const { organizationId, slackUserId, displayName } = parsed.data;
 
+  const where = { organizationId_slackUserId: { organizationId, slackUserId } };
+  const existed = (await prisma.user.findUnique({ where, select: { id: true } })) !== null;
   const user = await prisma.user.upsert({
-    where: { organizationId_slackUserId: { organizationId, slackUserId } },
+    where,
     create: { organizationId, slackUserId, displayName },
     update: { displayName },
   });
-  res.status(201).json(user);
+  res.status(existed ? 200 : 201).json(user);
 });
 
 participantsRouter.delete("/:userId/challenges/:challengeId", async (req, res) => {
@@ -37,7 +33,14 @@ participantsRouter.delete("/:userId/challenges/:challengeId", async (req, res) =
 });
 
 participantsRouter.get("/", async (req, res) => {
-  const organizationId = req.query.organizationId as string;
+  // Without an organizationId, Prisma's `where: { organizationId: undefined }`
+  // would match every organization's users.
+  const query = organizationQuery.safeParse(req.query);
+  if (!query.success) {
+    res.status(400).json({ error: query.error.flatten() });
+    return;
+  }
+  const { organizationId } = query.data;
   const users = await prisma.user.findMany({
     where: { organizationId },
     include: { deviceConnections: true, teamMemberships: { include: { team: true } } },

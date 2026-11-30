@@ -3,8 +3,8 @@ import { prisma } from "../db.js";
 import {
   buildLeaderboard,
   individualRankingsVisible,
-  movementPointsForActivity,
-  type ScorableActivity,
+  movementPointsByTeam,
+  movementPointsByUser,
 } from "../../game-engine/index.js";
 import type { ScoringConfig } from "../../shared/types.js";
 
@@ -28,20 +28,12 @@ leaderboardRouter.get("/:challengeId/teams", async (req, res) => {
     include: { vpTransactions: true },
   });
 
-  const activities = await prisma.activity.findMany({
-    where: { challengeId: challenge.id, flagged: false },
-    include: { user: { include: { teamMemberships: true } } },
-  });
-
-  const movementByTeam = new Map<string, number>();
-  for (const activity of activities) {
-    const membership = activity.user.teamMemberships.find(
-      (m: { teamId: string }) => m.teamId && teams.some((t: { id: string }) => t.id === m.teamId)
-    );
-    if (!membership) continue;
-    const points = movementPointsForActivity(activity, scoringConfig);
-    movementByTeam.set(membership.teamId, (movementByTeam.get(membership.teamId) ?? 0) + points);
-  }
+  const [activities, memberships] = await Promise.all([
+    prisma.activity.findMany({ where: { challengeId: challenge.id, flagged: false } }),
+    prisma.teamMembership.findMany({ where: { team: { challengeId: challenge.id } }, select: { userId: true, teamId: true } }),
+  ]);
+  const teamIdByUserId = new Map(memberships.map((m) => [m.userId, m.teamId]));
+  const movementByTeam = movementPointsByTeam(activities, teamIdByUserId, scoringConfig, challenge.timezone);
 
   const rankable = teams.map((team: { id: string; name: string; emoji: string; vpTransactions: { amount: number }[] }, i: number) => ({
     id: team.id,
@@ -74,24 +66,18 @@ leaderboardRouter.get("/:challengeId/individuals", async (req, res) => {
     },
   });
 
-  const rankable = users.map(
-    (
-      user: {
-        id: string;
-        displayName: string;
-        avatarEmoji: string;
-        vpTransactions: { amount: number }[];
-        activities: ScorableActivity[];
-      },
-      i: number
-    ) => ({
-      id: user.id,
-      name: challenge.visibilityMode === "anonymous" ? `Participant ${i + 1}` : user.displayName,
-      emoji: challenge.visibilityMode === "anonymous" ? undefined : user.avatarEmoji,
-      vp: user.vpTransactions.reduce((sum: number, t: { amount: number }) => sum + t.amount, 0),
-      movementPoints: user.activities.reduce((sum: number, a) => sum + movementPointsForActivity(a, scoringConfig), 0),
-    })
+  const movementByUser = movementPointsByUser(
+    users.flatMap((user) => user.activities),
+    scoringConfig,
+    challenge.timezone
   );
+  const rankable = users.map((user, i: number) => ({
+    id: user.id,
+    name: challenge.visibilityMode === "anonymous" ? `Participant ${i + 1}` : user.displayName,
+    emoji: challenge.visibilityMode === "anonymous" ? undefined : user.avatarEmoji,
+    vp: user.vpTransactions.reduce((sum: number, t: { amount: number }) => sum + t.amount, 0),
+    movementPoints: movementByUser.get(user.id) ?? 0,
+  }));
 
   res.json(buildLeaderboard(rankable));
 });

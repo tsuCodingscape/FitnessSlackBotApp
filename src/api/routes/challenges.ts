@@ -1,54 +1,19 @@
 import { Router } from "express";
-import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { DEFAULT_SCORING_CONFIG } from "../../shared/types.js";
-import { isValidTimeZone } from "../../game-engine/days.js";
+import {
+  canChangeStatus,
+  createChallengeSchema,
+  mergeScoringConfig,
+  optionalOrganizationQuery,
+  resolveDate,
+  resolveScoringConfig,
+  updateChallengeSchema,
+} from "../schemas.js";
+import { HttpError } from "../httpError.js";
 
 export const challengesRouter = Router();
-
-const createChallengeSchema = z.object({
-  organizationId: z.string(),
-  name: z.string().min(1),
-  description: z.string().optional(),
-  startDate: z.coerce.date(),
-  endDate: z.coerce.date(),
-  // Every day bucket (today, daily goals, streaks) is computed in this zone,
-  // so an unknown name would break the Slack app for the whole challenge.
-  timezone: z
-    .string()
-    .refine(isValidTimeZone, { message: 'Must be an IANA timezone name, e.g. "America/Los_Angeles"' })
-    .default("America/Los_Angeles"),
-  competitionMode: z.enum(["individual", "team", "department", "company_vs_company"]).default("team"),
-  difficulty: z.enum(["casual", "standard", "competitive", "extreme"]).default("standard"),
-  participantLimit: z.number().int().positive().optional(),
-  visibilityMode: z.enum(["public", "team_only", "anonymous", "private"]).default("team_only"),
-  antiCheatMode: z.enum(["strict", "moderate", "relaxed"]).default("moderate"),
-  allowManualEntry: z.boolean().default(true),
-  theme: z
-    .object({
-      key: z.string(),
-      displayName: z.string(),
-      primaryColor: z.string().optional(),
-      accentColor: z.string().optional(),
-      logoUrl: z.string().optional(),
-      boardEmojis: z.array(z.string()).optional(),
-    })
-    .optional(),
-  terminology: z.record(z.string()).optional(),
-  scoringConfig: z.any().optional(), // validated loosely; see ScoringConfig for the real shape
-  chapters: z
-    .array(
-      z.object({
-        order: z.number().int(),
-        name: z.string(),
-        description: z.string().optional(),
-        startDate: z.coerce.date(),
-        endDate: z.coerce.date(),
-        distanceGoal: z.number().int().positive(),
-      })
-    )
-    .min(1),
-});
 
 // Challenge Builder: create (PRD Section 21-24).
 challengesRouter.post("/", async (req, res) => {
@@ -59,57 +24,65 @@ challengesRouter.post("/", async (req, res) => {
   }
   const input = parsed.data;
 
-  const challenge = await prisma.challenge.create({
-    data: {
-      organizationId: input.organizationId,
-      name: input.name,
-      description: input.description,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      timezone: input.timezone,
-      competitionMode: input.competitionMode,
-      difficulty: input.difficulty,
-      participantLimit: input.participantLimit,
-      visibilityMode: input.visibilityMode,
-      antiCheatMode: input.antiCheatMode,
-      allowManualEntry: input.allowManualEntry,
-      terminology: input.terminology ?? {},
-      scoringConfig: input.scoringConfig ?? DEFAULT_SCORING_CONFIG,
-      status: "draft",
-      chapters: { create: input.chapters },
-      ...(input.theme
-        ? {
-            theme: {
-              create: {
-                key: input.theme.key,
-                displayName: input.theme.displayName,
-                primaryColor: input.theme.primaryColor ?? "#2563eb",
-                accentColor: input.theme.accentColor ?? "#f97316",
-                logoUrl: input.theme.logoUrl,
-                boardEmojis: input.theme.boardEmojis ?? [],
+  // The challenge and its audit row are written together or not at all.
+  const challenge = await prisma.$transaction(async (tx) => {
+    const created = await tx.challenge.create({
+      data: {
+        organizationId: input.organizationId,
+        name: input.name,
+        description: input.description,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        timezone: input.timezone,
+        competitionMode: input.competitionMode,
+        difficulty: input.difficulty,
+        participantLimit: input.participantLimit,
+        visibilityMode: input.visibilityMode,
+        antiCheatMode: input.antiCheatMode,
+        allowManualEntry: input.allowManualEntry,
+        terminology: input.terminology ?? {},
+        scoringConfig: input.scoringConfig as unknown as Prisma.InputJsonObject,
+        status: "draft",
+        chapters: { create: input.chapters },
+        ...(input.theme
+          ? {
+              theme: {
+                create: {
+                  key: input.theme.key,
+                  displayName: input.theme.displayName,
+                  primaryColor: input.theme.primaryColor ?? "#2563eb",
+                  accentColor: input.theme.accentColor ?? "#f97316",
+                  logoUrl: input.theme.logoUrl,
+                  boardEmojis: input.theme.boardEmojis ?? [],
+                },
               },
-            },
-          }
-        : {}),
-    },
-    include: { chapters: true, theme: true },
-  });
-
-  await prisma.auditLog.create({
-    data: {
-      organizationId: input.organizationId,
-      challengeId: challenge.id,
-      actorSlackId: req.header("x-actor-slack-id") ?? "unknown",
-      action: "challenge.created",
-      details: { name: challenge.name },
-    },
+            }
+          : {}),
+      },
+      include: { chapters: true, theme: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        organizationId: input.organizationId,
+        challengeId: created.id,
+        actorSlackId: req.header("x-actor-slack-id") ?? "unknown",
+        action: "challenge.created",
+        details: { name: created.name },
+      },
+    });
+    return created;
   });
 
   res.status(201).json(challenge);
 });
 
 challengesRouter.get("/", async (req, res) => {
-  const organizationId = req.query.organizationId as string | undefined;
+  const query = optionalOrganizationQuery.safeParse(req.query);
+  if (!query.success) {
+    res.status(400).json({ error: query.error.flatten() });
+    return;
+  }
+  const { organizationId } = query.data;
   const challenges = await prisma.challenge.findMany({
     where: organizationId ? { organizationId } : undefined,
     include: { chapters: true, theme: true, teams: true, prizes: true },
@@ -131,16 +104,6 @@ challengesRouter.get("/:id", async (req, res) => {
 });
 
 // Admin controls (PRD Section 30): start/pause/end, adjust scoring, difficulty, theme, etc.
-const updateChallengeSchema = z.object({
-  status: z.enum(["draft", "active", "paused", "completed"]).optional(),
-  scoringConfig: z.any().optional(),
-  difficulty: z.enum(["casual", "standard", "competitive", "extreme"]).optional(),
-  endDate: z.coerce.date().optional(),
-  terminology: z.record(z.string()).optional(),
-  visibilityMode: z.enum(["public", "team_only", "anonymous", "private"]).optional(),
-  antiCheatMode: z.enum(["strict", "moderate", "relaxed"]).optional(),
-});
-
 challengesRouter.patch("/:id", async (req, res) => {
   const parsed = updateChallengeSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -152,18 +115,67 @@ challengesRouter.patch("/:id", async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
+  const { endDate: endDateInput, scoringConfig: scoringPatch, ...changes } = parsed.data;
 
-  const updated = await prisma.challenge.update({ where: { id: req.params.id }, data: parsed.data });
+  let endDate: Date | undefined;
+  if (endDateInput !== undefined) {
+    const resolved = resolveDate(endDateInput, existing.timezone);
+    if (!resolved || resolved <= existing.startDate) {
+      res.status(400).json({ error: "endDate must be a valid date after the challenge's startDate" });
+      return;
+    }
+    // Chapters must stay inside the challenge, as they must on create.
+    const lastChapter = await prisma.chapter.findFirst({ where: { challengeId: existing.id }, orderBy: { endDate: "desc" } });
+    if (lastChapter && lastChapter.endDate > resolved) {
+      res.status(400).json({ error: `endDate is before chapter "${lastChapter.name}" ends` });
+      return;
+    }
+    endDate = resolved;
+  }
 
-  // Every admin change is logged for transparency (Section 30).
-  await prisma.auditLog.create({
-    data: {
-      organizationId: existing.organizationId,
-      challengeId: existing.id,
-      actorSlackId: req.header("x-actor-slack-id") ?? "unknown",
-      action: "challenge.updated",
-      details: parsed.data as object,
-    },
+  // A partial scoringConfig changes only the fields it names.
+  let scoringConfig: Prisma.InputJsonObject | undefined;
+  if (scoringPatch !== undefined) {
+    const current = mergeScoringConfig(DEFAULT_SCORING_CONFIG, existing.scoringConfig as Parameters<typeof mergeScoringConfig>[1]);
+    const scoring = resolveScoringConfig(current, scoringPatch);
+    if ("error" in scoring) {
+      res.status(400).json({ error: scoring.error });
+      return;
+    }
+    scoringConfig = scoring.config as unknown as Prisma.InputJsonObject;
+  }
+
+  const data = { ...changes, ...(endDate ? { endDate } : {}), ...(scoringConfig ? { scoringConfig } : {}) };
+  // The status rules are checked inside the transaction that applies the change,
+  // so two concurrent requests can't both pass them (SQLite runs one write
+  // transaction at a time).
+  const updated = await prisma.$transaction(async (tx) => {
+    const current = await tx.challenge.findUniqueOrThrow({ where: { id: existing.id } });
+    if (changes.status && !canChangeStatus(current.status, changes.status)) {
+      throw new HttpError(409, `Can't change status from "${current.status}" to "${changes.status}"`);
+    }
+    // The Slack app shows one active challenge per organization; a second one
+    // would silently replace the running challenge everywhere.
+    if (changes.status === "active" && current.status !== "active") {
+      const otherActive = await tx.challenge.findFirst({
+        where: { organizationId: current.organizationId, status: "active", id: { not: current.id } },
+        select: { name: true },
+      });
+      if (otherActive) throw new HttpError(409, `"${otherActive.name}" is already active in this organization`);
+    }
+
+    const result = await tx.challenge.update({ where: { id: current.id }, data });
+    // Every admin change is logged for transparency (Section 30).
+    await tx.auditLog.create({
+      data: {
+        organizationId: current.organizationId,
+        challengeId: current.id,
+        actorSlackId: req.header("x-actor-slack-id") ?? "unknown",
+        action: "challenge.updated",
+        details: JSON.parse(JSON.stringify({ ...data, ...(scoringPatch ? { scoringConfig: scoringPatch } : {}) })),
+      },
+    });
+    return result;
   });
 
   res.json(updated);

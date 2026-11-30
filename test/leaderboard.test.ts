@@ -44,6 +44,17 @@ describe("buildMostImprovedLeaderboard", () => {
   });
 });
 
+describe("buildMostImprovedLeaderboard ties", () => {
+  it("gives equal deltas the same rank, like the main leaderboard", () => {
+    const ranks = buildMostImprovedLeaderboard([
+      { id: "a", name: "A", previousWindowVp: 0, currentWindowVp: 5 },
+      { id: "b", name: "B", previousWindowVp: 0, currentWindowVp: 5 },
+      { id: "c", name: "C", previousWindowVp: 0, currentWindowVp: 1 },
+    ]).map((e) => e.rank);
+    expect(ranks).toEqual([1, 1, 2]);
+  });
+});
+
 describe("teamsThatWentFromLastToFirst", () => {
   const day = (n: number) => new Date(Date.UTC(2026, 8, n));
 

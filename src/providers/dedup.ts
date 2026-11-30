@@ -5,7 +5,7 @@ import type { NormalizedActivity } from "../shared/types.js";
  * Two layers of protection:
  *
  *  1. Exact de-dup: same (provider, sourceId) pair - the DB's
- *     `@@unique([challengeId, provider, sourceId])` constraint on Activity
+ *     `@@unique([challengeId, userId, provider, sourceId])` constraint on Activity
  *     is the final backstop for this; this function catches it earlier,
  *     in-batch.
  *  2. Overlap de-dup: different providers reporting overlapping time
@@ -30,6 +30,13 @@ const DEFAULT_PROVIDER_PRIORITY: Record<string, number> = {
 };
 
 function overlaps(a: NormalizedActivity, b: NormalizedActivity): boolean {
+  // Two records covering exactly the same span are the same reading - also
+  // when one provider re-sends a record under a new sourceId. (The strict
+  // comparison below would also miss two instant records at the same moment.)
+  if (a.startTime.getTime() === b.startTime.getTime() && a.endTime.getTime() === b.endTime.getTime()) return true;
+  // Otherwise, different records from one provider are separate activities
+  // (two workouts logged the same morning), not the same activity seen twice.
+  if (a.provider === b.provider) return false;
   return a.startTime < b.endTime && b.startTime < a.endTime;
 }
 

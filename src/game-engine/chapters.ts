@@ -15,20 +15,19 @@ export interface ChapterDef {
  */
 export function computeTeamProgress(teamId: string, cumulativeMovementPoints: number, chapters: ChapterDef[]): TeamProgress {
   const sorted = [...chapters].sort((a, b) => a.order - b.order);
-
-  let currentChapter = sorted[0];
-  let previousGoal = 0;
-
-  for (const chapter of sorted) {
-    if (cumulativeMovementPoints < chapter.distanceGoal) {
-      currentChapter = chapter;
-      break;
-    }
-    previousGoal = chapter.distanceGoal;
-    currentChapter = chapter;
+  if (sorted.length === 0) {
+    // A challenge whose chapters were all removed has no board to be on.
+    return { teamId, currentChapterOrder: 0, movementPointsIntoChapter: 0, chapterDistanceGoal: 0, percentComplete: 0 };
   }
 
-  const isFinished = sorted.length > 0 && cumulativeMovementPoints >= sorted[sorted.length - 1].distanceGoal;
+  // The current chapter is the first whose destination isn't reached yet;
+  // a team past the final destination stays on the final chapter.
+  const reached = sorted.findIndex((chapter) => cumulativeMovementPoints < chapter.distanceGoal);
+  const isFinished = reached === -1;
+  const index = isFinished ? sorted.length - 1 : reached;
+  const currentChapter = sorted[index];
+  const previousGoal = index > 0 ? sorted[index - 1].distanceGoal : 0;
+
   const chapterSpan = Math.max(currentChapter.distanceGoal - previousGoal, 1);
   const intoChapter = Math.max(cumulativeMovementPoints - previousGoal, 0);
 
@@ -37,9 +36,8 @@ export function computeTeamProgress(teamId: string, cumulativeMovementPoints: nu
     currentChapterOrder: currentChapter.order,
     movementPointsIntoChapter: Math.min(intoChapter, chapterSpan),
     chapterDistanceGoal: currentChapter.distanceGoal,
-    percentComplete: isFinished
-      ? 100
-      : Math.min(100, Math.round((intoChapter / chapterSpan) * 100)),
+    // Round down so 99.6% doesn't read as "arrived"; only finishing shows 100.
+    percentComplete: isFinished ? 100 : Math.min(99, Math.floor((intoChapter / chapterSpan) * 100)),
   };
 }
 

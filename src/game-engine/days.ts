@@ -50,7 +50,11 @@ function timezoneOffsetMs(date: Date, timeZone: string): number {
  * midnight (e.g. America/Santiago goes from 23:59:59 straight to 01:00).
  */
 export function startOfDayInTimezone(date: Date, timeZone: string): Date {
-  const key = dayKeyInTimezone(date, timeZone);
+  return startOfDateInTimezone(dayKeyInTimezone(date, timeZone), timeZone);
+}
+
+/** The first instant of the calendar date `key` ("YYYY-MM-DD") in `timeZone`. */
+export function startOfDateInTimezone(key: string, timeZone: string): Date {
   const [y, m, d] = key.split("-").map(Number);
   const utcMidnight = Date.UTC(y, m - 1, d);
   const isDayStart = (t: number) =>

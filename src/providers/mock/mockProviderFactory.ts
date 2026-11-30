@@ -40,8 +40,10 @@ export function createMockProvider(key: ProviderKey): ActivityProvider {
         dayStart = nextDayStartInTimezone(dayStart, timeZone)
       ) {
         const dayKey = dayKeyInTimezone(dayStart, timeZone);
-        const isRestDay = rand() < 0.12; // ~12% chance of a low-activity day, like real life
+        // Everything about a day comes from that day's own seed, so a re-sync
+        // with a different window returns the same numbers for it.
         const dayRand = seededRandom(`${key}:${userId}:${dayKey}`);
+        const isRestDay = dayRand() < 0.12; // ~12% chance of a low-activity day, like real life
 
         const steps = isRestDay
           ? randomInt(dayRand, 500, 3000)
@@ -49,7 +51,9 @@ export function createMockProvider(key: ProviderKey): ActivityProvider {
         const exerciseMinutes = isRestDay ? 0 : randomInt(dayRand, 0, baseActivityLevel * 6);
         const distanceMeters = Math.round(steps * 0.78); // ~0.78m average stride
 
-        const dayEnd = new Date(nextDayStartInTimezone(dayStart, timeZone).getTime() - 1000);
+        // Today's record covers the day so far: an end time after `until`
+        // would be in the future and skew "who arrived first" ordering.
+        const dayEnd = new Date(Math.min(nextDayStartInTimezone(dayStart, timeZone).getTime() - 1000, until.getTime()));
 
         activities.push({
           userId,

@@ -25,6 +25,7 @@ Slack-native gamified fitness challenge platform, built from the full PRD. This 
 
 - **2026-09-02 (build sandbox):** `npm install`, strict typecheck (0 errors) and 25/25 unit tests passed. The Prisma schema was not exercised against a database.
 - **2026-10-22 (PR #1):** the schema failed `prisma validate` and `db push` under SQLite; fixed. After the fix: typecheck clean, 46/46 unit tests, `npm run demo` on a fresh SQLite database, and API error handling checked against a running server.
+- **2026-11-30 (codebase review):** three area reviews (game engine and settlement, providers and ingest, API and Slack) found 30+ bugs; the fixes include per-day movement scoring (a walk no longer counts as both steps and distance), dedup against stored rows, an Activity unique key that includes `userId`, atomic settlement and ingest, stricter API validation, and hidden device tokens. 134 tests, including integration tests against a temporary SQLite database; `npm run demo` on a fresh database.
 - **2026-11-02 (Tina's machine):** `npm install`, `db:push` and `npm run demo` ran end to end with Prisma 6.19.3: about 360 activities ingested across six users, VP settled, leaderboard printed (Phoenix 53 VP / 39,383 movement points, Galaxy 34 VP / 34,504). `db:push` needs a `.env`; `.env.example` was added for that.
 
 ## Known issues

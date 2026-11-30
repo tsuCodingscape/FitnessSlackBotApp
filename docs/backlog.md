@@ -56,7 +56,7 @@ In the first full demo run (2026-11-02) Phoenix logged 39,383 movement points an
 - Derive chapter distance goals from team size x days x daily goal x difficulty instead of hard-coded numbers.
 - Add difficulty presets (casual / standard / competitive / extreme) that scale daily goals, chapter goals and multipliers.
 - Fix the seed data so a 4-week demo produces a close race with at least one team still mid-board on day 20.
-- Make mock provider output independent of the sync window: rest days are currently drawn from a sequence that starts at `since`, so the same day can get different numbers on a re-sync.
+- Reconcile the default conversion rates: a walk now counts once per day (the larger of its step and distance conversions), but 10 m per point vs 100 steps per point makes distance worth about 7.8x steps, so distance always wins. Pick rates that agree (or score walking by steps only).
 - Add a unit test that fails if default goals can be cleared in under 50% of the challenge duration at average simulated activity.
 
 #### Acceptance criteria
@@ -79,6 +79,10 @@ PRD 9, 39, 41; prisma/seed.ts; src/game-engine/scoring.ts; src/providers/mock/mo
 - Make the ranking mode a challenge setting: `vp` or `blended`, weights editable by admin.
 - Replace the five copies of team movement aggregation (API leaderboard route, `getTeamLeaderboard` and `getTeamBoardProgress` in src/slack-app/queries.ts, the team timelines in settleChallenge, seed) with one standings service; fold the per-user `getIndividualLeaderboard` into it too.
 - Load activity once per request: the Home tab currently scans all challenge activity three times per open.
+- Use one population for individual standings: the API ranks only users with activity, while Slack also ranks users who only have VP.
+- Show individual standings in `/fitness leaderboard` when `competitionMode` is `individual` (it always shows teams today).
+- Credit a record that spans midnight to the days it covers (it currently counts entirely on its start day), and clamp records that start before the challenge.
+- Guarantee one team per user per challenge in the database (e.g. a `challengeId` on TeamMembership with a unique key); today only the API's transaction prevents a second membership, and each surface would pick a different team if one existed.
 
 #### Acceptance criteria
 - [ ] A team that walks 7k steps/day consistently can outrank a team with 2x the raw steps under default weights (covered by a test).
@@ -91,7 +95,7 @@ PRD 40; src/game-engine/scoring.ts; src/api/routes/leaderboard.ts; src/slack-app
 <!-- labels: P0, backend, bug | size: L -->
 
 #### Context
-`settleChallenge` is a one-shot batch over the whole challenge history: running it twice double-awards every VP transaction, so nothing can run it on a schedule. Day bucketing is already timezone-aware since PR #1 (`dayKeyInTimezone`, `Challenge.timezone`), and streak VP now counts every streak in the history - an incremental version has to award each milestone once, as it is crossed, rather than recomputing.
+`settleChallenge` is a one-shot batch over the whole challenge history: running it twice double-awards every VP transaction, so nothing can run it on a schedule. A single run is now atomic (everything is written in one transaction, so a failure part-way writes nothing), and personal awards (participation, streaks) no longer count toward team VP. Day bucketing is already timezone-aware since PR #1 (`dayKeyInTimezone`, `Challenge.timezone`), and streak VP now counts every streak in the history - an incremental version has to award each milestone once, as it is crossed, rather than recomputing.
 
 #### Scope
 - Add an idempotency key to VpTransaction (e.g. challengeId + reason + subject + day/chapter) with a unique index.
@@ -189,7 +193,7 @@ PRD 17; src/slack-app/notifications.ts
 <!-- labels: P0, devex | size: S -->
 
 #### Context
-Typecheck and 46 unit tests pass, but only pure logic is tested. Ingest, settlement and the API/Slack query layer have no automated coverage, and nothing runs on PRs. PR #1's database fixes (Prisma 6.19 and quoted Json defaults for SQLite) were only verified by hand.
+Typecheck and 134 tests pass, including integration tests that run ingest, settlement and the admin API against a temporary SQLite database (test/integration, test/helpers/testDatabase.ts). Nothing runs on PRs yet, and the Slack query layer (src/slack-app/queries.ts) still has no automated coverage.
 
 #### Scope
 - GitHub Actions: install, `prisma validate`, `prisma generate`, typecheck, vitest on every PR.
@@ -323,13 +327,14 @@ PRD 31, 44
 <!-- labels: P2, anti-cheat | size: M -->
 
 #### Context
-Detection today is three per-activity limits (steps, minutes, distance) plus a round-number check on manual entries. Flagged activity is stored (`flagged=true`) but there is no way for an admin to review it, and several PRD signals are absent. A re-sync that now rejects an activity (strict mode) leaves the row accepted by an earlier sync in place.
+Detection today is three daily limits (steps, minutes, distance, totalled per user, day and provider) plus a round-number check on manual entries. Flagged activity is stored (`flagged=true`) but there is no way for an admin to review it, and several PRD signals are absent. Cross-provider dedup drops the whole lower-priority record on any overlap, so a short sample can knock out a longer record from another provider, and the provider priority is one global order rather than per activity type.
 
 #### Scope
 - Admin review queue: approve / reject / explain, with audit entries.
 - Add signals: retroactive bulk uploads, repeated identical days, impossible step velocity, device anomalies.
 - Per-challenge strict/moderate/relaxed behavior and the manual-entry toggle enforced in ingest.
-- On re-sync, remove or flag previously stored rows that are now rejected.
+- Dedup by comparable granularity (daily total vs daily total) or keep the non-overlapping remainder, and make provider priority per activity type.
+- Approving a flagged record must re-run dedup against overlapping accepted rows (a flagged record and the accepted one it overlaps are both stored today), and the admin decision needs its own field: ingest rewrites `flagged` on every re-sync, which would undo an approval.
 
 #### Acceptance criteria
 - [ ] Flagged items appear in a queue and approved ones start counting toward scores.
@@ -346,7 +351,7 @@ HR/People admins can build and run a challenge without engineering help: web das
 <!-- labels: P1, security, backend | size: L -->
 
 #### Context
-Admin routes use one shared API key, and no route is scoped by organization, so any key holder can read or change any company's data (e.g. `GET /api/participants` without `organizationId` returns users from every organization). The leaderboard endpoint is open to anyone who knows a challengeId.
+Admin routes use one shared API key, and no route is scoped by organization, so any key holder can read or change any company's data (list endpoints now require an `organizationId` or `challengeId`, but any key holder can pass any id). The leaderboard endpoint is open to anyone who knows a challengeId.
 
 #### Scope
 - Slack OIDC (Sign in with Slack) sessions; use `User.role` for admin/captain/participant.
@@ -372,7 +377,6 @@ The Challenge Builder exists only as REST endpoints. HR admins need a UI.
 - Participant management: invite, remove, move teams, lock teams, pause, resend invite, device status.
 - Challenge controls: start/pause/extend/end, bonus VP, with a visible change log.
 - Live standings and basic engagement stats.
-- Validate `scoringConfig` against its real shape on create/update (it is accepted as `z.any()` today, and one bad value breaks every leaderboard).
 
 #### Acceptance criteria
 - [ ] An admin creates and launches a full challenge without touching the API.
@@ -584,6 +588,7 @@ The scaffold runs on SQLite. Production needs Postgres (provider switch, native 
 
 #### Scope
 - Switch the datasource to postgresql, generate migrations, add indexes for leaderboard queries. Check the quoted Json defaults (`dbgenerated("'{}'")`) against jsonb when switching.
+- Keep the race-safety the API and ingest get from SQLite running one write transaction at a time: one active challenge per organization, participantLimit, moving participants and per-user syncs read and write inside a transaction, which on Postgres needs row locks (`SELECT ... FOR UPDATE`), a serializable transaction, or a database constraint.
 - Dockerfile(s) for api, slack-app and worker; environment configuration and secrets management.
 - Structured logging, error tracking, health checks, backups.
 

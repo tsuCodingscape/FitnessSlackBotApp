@@ -1,4 +1,5 @@
 import type { KnownBlock } from "@slack/bolt";
+import { HEADER_MAX, escapeMrkdwn, truncate } from "./text.js";
 
 export interface HomeTabData {
   challengeName: string;
@@ -26,11 +27,11 @@ export function buildHomeTabView(data: HomeTabData) {
   const blocks: KnownBlock[] = [
     {
       type: "header",
-      text: { type: "plain_text", text: `${data.themeEmoji} ${data.challengeName}`, emoji: true },
+      text: { type: "plain_text", text: truncate(`${data.themeEmoji} ${data.challengeName}`, HEADER_MAX), emoji: true },
     },
     {
       type: "context",
-      elements: [{ type: "mrkdwn", text: `*${data.currentChapterName}* · ${data.daysRemaining} days remaining` }],
+      elements: [{ type: "mrkdwn", text: `*${escapeMrkdwn(data.currentChapterName)}* · ${data.daysRemaining} days remaining` }],
     },
     { type: "divider" },
     {
@@ -57,7 +58,7 @@ export function buildHomeTabView(data: HomeTabData) {
       {
         type: "section",
         fields: [
-          { type: "mrkdwn", text: `*Team:*\n${data.teamName}` },
+          { type: "mrkdwn", text: `*Team:*\n${escapeMrkdwn(data.teamName)}` },
           { type: "mrkdwn", text: `*Team Rank:*\n${data.teamRank ? `#${data.teamRank}` : "—"}` },
           { type: "mrkdwn", text: `*Team VP:*\n${data.teamVp ?? 0}` },
           { type: "mrkdwn", text: `*Chapter Progress:*\n${data.teamPercentToNextChapter ?? 0}%` },

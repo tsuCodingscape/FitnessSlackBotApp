@@ -10,11 +10,6 @@ export interface RankableEntity {
 }
 
 /**
- * Rank teams/individuals by VP (primary) then movement points (tiebreak).
- * Ties in both are given equal rank (dense ranking), matching how a
- * displayed leaderboard should read to participants.
- */
-/**
  * Whether a challenge's visibilityMode allows ranking individuals.
  * team_only and private challenges only compare teams.
  */
@@ -22,6 +17,11 @@ export function individualRankingsVisible(visibilityMode: string): boolean {
   return visibilityMode !== "team_only" && visibilityMode !== "private";
 }
 
+/**
+ * Rank teams/individuals by VP (primary) then movement points (tiebreak).
+ * Ties in both are given equal rank (dense ranking), matching how a
+ * displayed leaderboard should read to participants.
+ */
 export function buildLeaderboard(entities: RankableEntity[]): LeaderboardEntry[] {
   const sorted = [...entities].sort((a, b) => b.vp - a.vp || b.movementPoints - a.movementPoints);
 
@@ -54,7 +54,16 @@ export function buildMostImprovedLeaderboard(
 ): Array<{ id: string; name: string; emoji?: string; delta: number; rank: number }> {
   const withDelta = entities.map((e) => ({ ...e, delta: e.currentWindowVp - e.previousWindowVp }));
   const sorted = withDelta.sort((a, b) => b.delta - a.delta);
-  return sorted.map((e, i) => ({ id: e.id, name: e.name, emoji: e.emoji, delta: e.delta, rank: i + 1 }));
+  // Dense ranking, like buildLeaderboard: equal deltas share a rank.
+  let rank = 0;
+  let lastDelta: number | null = null;
+  return sorted.map((e) => {
+    if (e.delta !== lastDelta) {
+      rank += 1;
+      lastDelta = e.delta;
+    }
+    return { id: e.id, name: e.name, emoji: e.emoji, delta: e.delta, rank };
+  });
 }
 
 /**

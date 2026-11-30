@@ -1,6 +1,7 @@
 import type { AllMiddlewareArgs, SlackCommandMiddlewareArgs } from "@slack/bolt";
 import { getActiveChallenge, getUserBySlackId, getTeamLeaderboard, getPersonalProgress } from "../queries.js";
 import { formatLeaderboardBlocks } from "../blocks/leaderboard.js";
+import { escapeMrkdwn, formatChallengeDates } from "../blocks/text.js";
 import { prisma } from "../db.js";
 
 /**
@@ -16,9 +17,37 @@ export async function handleFitnessCommand({
   client,
 }: AllMiddlewareArgs & SlackCommandMiddlewareArgs) {
   await ack();
+  try {
+    await respondToCommand(command.text, command.team_id, command.user_id, respond);
+  } catch (err) {
+    // After the ack, a thrown error would otherwise leave the user with no reply at all.
+    console.error(err);
+    await respond("Something went wrong handling that command. Please try again in a minute.");
+  }
+}
 
-  const [subcommand] = command.text.trim().split(/\s+/);
-  const organizationId = await resolveOrganizationId(command.team_id);
+const HELP_TEXT =
+  "*Team Sprint commands*\n" +
+  "`/fitness today` - your progress today\n" +
+  "`/fitness team` - your team roster\n" +
+  "`/fitness leaderboard` - current standings\n" +
+  "`/fitness challenge` - challenge details\n" +
+  "`/fitness profile` - your personal stats\n" +
+  "`/fitness help` - this message";
+
+/** The subcommand from `/fitness <text>`: first word, case-insensitive ("" when none). */
+export function parseSubcommand(text: string): string {
+  return (text.trim().split(/\s+/)[0] ?? "").toLowerCase();
+}
+
+async function respondToCommand(
+  text: string,
+  slackTeamId: string,
+  slackUserId: string,
+  respond: SlackCommandMiddlewareArgs["respond"]
+) {
+  const subcommand = parseSubcommand(text);
+  const organizationId = await resolveOrganizationId(slackTeamId);
   if (!organizationId) {
     await respond("This workspace hasn't been set up yet - ask an admin to install Team Sprint's challenge first.");
     return;
@@ -39,14 +68,14 @@ export async function handleFitnessCommand({
     }
     case "today":
     case "profile": {
-      const user = await getUserBySlackId(organizationId, command.user_id);
+      const user = await getUserBySlackId(organizationId, slackUserId);
       if (!user) {
         await respond("You haven't joined this challenge yet - click Join Challenge in the announcement to get started!");
         return;
       }
       const progress = await getPersonalProgress(user.id, challenge.id);
       await respond(
-        `*Your progress in ${challenge.name}*\n` +
+        `*Your progress in ${escapeMrkdwn(challenge.name)}*\n` +
           `Today: ${progress.todaySteps.toLocaleString()} / ${progress.dailyGoalSteps.toLocaleString()} steps\n` +
           `Streak: ${progress.streakDays} day(s) 🔥\n` +
           `Total VP: ${progress.totalVp}`
@@ -54,7 +83,7 @@ export async function handleFitnessCommand({
       return;
     }
     case "team": {
-      const user = await getUserBySlackId(organizationId, command.user_id);
+      const user = await getUserBySlackId(organizationId, slackUserId);
       const membership = user
         ? await prisma.teamMembership.findFirst({
             where: { userId: user.id, team: { challengeId: challenge.id } },
@@ -67,29 +96,26 @@ export async function handleFitnessCommand({
       }
       const memberNames = membership.team.memberships.map(
         (m: { isCaptain: boolean; user: { displayName: string } }) =>
-          `• ${m.user.displayName}${m.isCaptain ? " (captain)" : ""}`
+          `• ${escapeMrkdwn(m.user.displayName)}${m.isCaptain ? " (captain)" : ""}`
       );
-      await respond(`*${membership.team.emoji} ${membership.team.name}*\n${memberNames.join("\n")}`);
+      await respond(`*${membership.team.emoji} ${escapeMrkdwn(membership.team.name)}*\n${memberNames.join("\n")}`);
       return;
     }
     case "challenge": {
+      const description = challenge.description ? `${escapeMrkdwn(challenge.description)}\n` : "";
       await respond(
-        `*${challenge.name}*\n${challenge.description ?? ""}\n` +
-          `Runs ${challenge.startDate.toDateString()} → ${challenge.endDate.toDateString()}`
+        `*${escapeMrkdwn(challenge.name)}*\n${description}` +
+          `Runs ${formatChallengeDates(challenge.startDate, challenge.endDate, challenge.timezone)}`
       );
       return;
     }
-    case "help":
+    case "":
+    case "help": {
+      await respond(HELP_TEXT);
+      return;
+    }
     default: {
-      await respond(
-        "*Team Sprint commands*\n" +
-          "`/fitness today` - your progress today\n" +
-          "`/fitness team` - your team roster\n" +
-          "`/fitness leaderboard` - current standings\n" +
-          "`/fitness challenge` - challenge details\n" +
-          "`/fitness profile` - your personal stats\n" +
-          "`/fitness help` - this message"
-      );
+      await respond(`Unknown command \`${escapeMrkdwn(subcommand)}\`.\n\n${HELP_TEXT}`);
       return;
     }
   }
